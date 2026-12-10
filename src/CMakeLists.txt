@@ -62,7 +62,7 @@ add_library(mp-coro::mp-coro ALIAS mp-coro)
 
 # installation
 install(TARGETS mp-coro EXPORT mp-coroTargets)
-install(DIRECTORY include/units TYPE INCLUDE)
+install(DIRECTORY include/mp-coro TYPE INCLUDE)
 
 install(EXPORT mp-coroTargets
     DESTINATION ${CMAKE_INSTALL_LIBDIR}/cmake/mp-coro
