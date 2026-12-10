@@ -26,6 +26,7 @@
 #include <mp-coro/concepts.h>
 #include <mp-coro/trace.h>
 #include <latch>
+#include <utility>
 
 namespace mp_coro {
 
@@ -42,7 +43,9 @@ template<awaitable A>
   sync work_done;
   sync_task.start(work_done);
   work_done.latch.wait();
-  return sync_task.get();
+  // the frame of `sync_task` is destroyed when this function returns, so a value result is
+  // moved out of it rather than returned as a reference into it
+  return std::move(sync_task).get();
 }
 
 }  // namespace mp_coro
