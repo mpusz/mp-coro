@@ -30,6 +30,7 @@
 #include <mp-coro/trace.h>
 #include <mp-coro/type_traits.h>
 #include <coroutine>
+#include <utility>
 
 namespace mp_coro {
 
@@ -115,11 +116,25 @@ private:
   explicit task(promise_type& promise) : handle_(promise) { TRACE_FUNC(); }
 };
 
+namespace detail {
+
+// `A` is `T&` for an lvalue awaitable, which is kept by reference, and `T` for an rvalue one, which
+// is moved into the coroutine frame: a reference parameter to a temporary would dangle as soon as
+// the full-expression that created the lazy task ends
+template<typename A>
+task<remove_rvalue_reference_t<await_result_t<A>>> make_task_impl(A awaitable)
+{
+  TRACE_FUNC();
+  co_return co_await std::forward<A>(awaitable);
+}
+
+}  // namespace detail
+
 template<awaitable A>
 task<remove_rvalue_reference_t<await_result_t<A>>> make_task(A&& awaitable)
 {
   TRACE_FUNC();
-  co_return co_await std::forward<A>(awaitable);
+  return detail::make_task_impl<A>(std::forward<A>(awaitable));
 }
 
 }  // namespace mp_coro

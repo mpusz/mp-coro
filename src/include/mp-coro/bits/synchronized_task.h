@@ -28,6 +28,7 @@
 #include <mp-coro/trace.h>
 #include <mp-coro/type_traits.h>
 #include <coroutine>
+#include <utility>
 
 namespace mp_coro::detail {
 
@@ -90,12 +91,22 @@ private:
   explicit synchronized_task(promise_type& promise) : handle_(promise) { TRACE_FUNC(); }
 };
 
+// `A` is `T&` for an lvalue awaitable, which is kept by reference, and `T` for an rvalue one, which
+// is moved into the coroutine frame: a reference parameter to a temporary would dangle as soon as
+// the full-expression that created the task ends, long before the task is started
+template<typename Sync, typename A>
+synchronized_task<Sync, remove_rvalue_reference_t<await_result_t<A>>> make_synchronized_task_impl(A awaitable)
+{
+  TRACE_FUNC();
+  co_return co_await std::forward<A>(awaitable);
+}
+
 template<typename Sync, awaitable A>
   requires requires(Sync s) { s.notify_awaitable_completed(); }
 synchronized_task<Sync, remove_rvalue_reference_t<await_result_t<A>>> make_synchronized_task(A&& awaitable)
 {
   TRACE_FUNC();
-  co_return co_await std::forward<A>(awaitable);
+  return make_synchronized_task_impl<Sync, A>(std::forward<A>(awaitable));
 }
 
 }  // namespace mp_coro::detail
