@@ -51,7 +51,36 @@
 #include <optional>
 #include <type_traits>
 
+// Which compiler implements variant A (mpusz/llvm-project, branch `feature/coroutine-context-frame-hook`):
+// `std::coroutine_handle<>` reaches `promise.unhandled_stopped()` through the frame, spelled
+// `__builtin_coro_set_stopped(address)` in the prototype.
+// Forced with `-DMP_CORO_LANG_FRAME_HOOK=0` (or `=1`), as the rules of language_support.h are.
+#if defined(__has_builtin)
+#if __has_builtin(__builtin_coro_set_stopped)
+#define MP_CORO_DETAIL_HAS_FRAME_HOOK_PROTOTYPE 1
+#endif
+#endif
+#ifndef MP_CORO_DETAIL_HAS_FRAME_HOOK_PROTOTYPE
+#define MP_CORO_DETAIL_HAS_FRAME_HOOK_PROTOTYPE 0
+#endif
+#ifndef MP_CORO_LANG_FRAME_HOOK
+#define MP_CORO_LANG_FRAME_HOOK MP_CORO_DETAIL_HAS_FRAME_HOOK_PROTOTYPE
+#endif
+#if MP_CORO_LANG_FRAME_HOOK && !MP_CORO_DETAIL_HAS_FRAME_HOOK_PROTOTYPE
+#error "MP_CORO_LANG_FRAME_HOOK=1 needs a compiler that implements `std::coroutine_handle<>::set_stopped()`"
+#endif
+
 namespace mp_coro::rejected_variant_a {
+
+#if MP_CORO_LANG_FRAME_HOOK
+/// The proposed `std::coroutine_handle<>::set_stopped()`: completes the suspended coroutine `h` as stopped by calling
+/// its `promise.unhandled_stopped()` through the frame (no type needed), and returns the coroutine to run next.
+/// A promise without `unhandled_stopped()` calls `std::terminate()`.
+[[nodiscard]] inline std::coroutine_handle<> set_stopped(std::coroutine_handle<> h) noexcept
+{
+  return std::coroutine_handle<>::from_address(__builtin_coro_set_stopped(h.address()));
+}
+#endif
 
 /// Thrown into a *legacy* coroutine (one whose promise has no `unhandled_stopped()`) that awaited a child which
 /// completed as stopped. This is the bridge to today's coroutines: the stop becomes an exception at the boundary.
@@ -59,11 +88,19 @@ struct operation_stopped : std::exception {
   [[nodiscard]] const char* what() const noexcept override { return "operation stopped"; }
 };
 
-/// Where a coroutine goes when it completes as stopped.
+/// Where a coroutine goes when it completes as stopped: `fn(arg)`; with the language rule and no `fn`, the coroutine
+/// `arg` (an untyped frame address) completes as stopped too; with neither, nothing runs next.
 struct stopped_handler {
   std::coroutine_handle<> (*fn)(void*) noexcept = nullptr;
   void* arg = nullptr;
-  [[nodiscard]] std::coroutine_handle<> operator()() const noexcept { return fn ? fn(arg) : std::noop_coroutine(); }
+  [[nodiscard]] std::coroutine_handle<> operator()() const noexcept
+  {
+    if (fn) return fn(arg);
+#if MP_CORO_LANG_FRAME_HOOK
+    if (arg) return set_stopped(std::coroutine_handle<>::from_address(arg));
+#endif
+    return std::noop_coroutine();
+  }
 };
 
 /// Promise mix-in: await-time context (stop token) and the stopped completion.
@@ -120,10 +157,15 @@ template<typename P>
 template<typename P>
 [[nodiscard]] stopped_handler propagate_to(std::coroutine_handle<P> caller) noexcept
 {
-  if constexpr (!std::is_void_v<P> && stoppable_promise<P>)
+  if constexpr (!std::is_void_v<P> && stoppable_promise<P>) {
+#if MP_CORO_LANG_FRAME_HOOK
+    return {nullptr, caller.address()};  // through the frame: `caller.set_stopped()`
+#else
+    // WORKAROUND(no compiler support): the hook is reachable only through the caller's promise type
     return {[](void* a) noexcept -> std::coroutine_handle<> { return static_cast<P*>(a)->unhandled_stopped(); },
             &caller.promise()};
-  else
+#endif
+  } else
     return resume(caller);
 }
 
@@ -138,7 +180,12 @@ struct stop_if_requested_t {
   static std::coroutine_handle<> await_suspend(std::coroutine_handle<P> h) noexcept
   {
     auto& p = h.promise();
-    return p.stop_requested() ? p.unhandled_stopped() : h;
+    if (!p.stop_requested()) return h;
+#if MP_CORO_LANG_FRAME_HOOK
+    return set_stopped(h);
+#else
+    return p.unhandled_stopped();  // WORKAROUND(no compiler support): through the typed handle
+#endif
   }
   static constexpr void await_resume() noexcept {}
 };
@@ -176,8 +223,13 @@ public:
   std::coroutine_handle<> await_suspend(std::coroutine_handle<P> h) noexcept
   {
     auto& p = h.promise();
+#if MP_CORO_LANG_FRAME_HOOK
+    on_stopped_ = {nullptr, h.address()};  // through the frame: `h.set_stopped()`
+#else
+    // WORKAROUND(no compiler support): the hook is reachable only through the typed handle
     on_stopped_ = {[](void* a) noexcept -> std::coroutine_handle<> { return static_cast<P*>(a)->unhandled_stopped(); },
                    &p};
+#endif
     if (const inplace_stop_token t = p.get_stop_token(); t.stop_possible()) cb_.emplace(t, callback{this});
     if (state_.exchange(suspended) == fired) return on_stopped_();  // stop requested before we got here
     return std::noop_coroutine();

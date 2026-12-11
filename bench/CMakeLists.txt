@@ -13,6 +13,7 @@ function(add_bench target)
         target_link_libraries(${target}_emulated PRIVATE ${ARGN})
         target_compile_definitions(
             ${target}_emulated PRIVATE MP_CORO_LANG_COROUTINE_CONTEXT=0 MP_CORO_LANG_AWAIT_STOPPED=0
+                               MP_CORO_LANG_FRAME_HOOK=0
         )
     endif()
 endfunction()

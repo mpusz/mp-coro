@@ -152,9 +152,14 @@ public:
       struct cp {
         promise_type* p;
         [[nodiscard]] bool await_ready() const noexcept { return !p->stop_requested(); }
-        [[nodiscard]] std::coroutine_handle<> await_suspend(std::coroutine_handle<>) const noexcept
+        [[nodiscard]] std::coroutine_handle<> await_suspend(std::coroutine_handle<> h) const noexcept
         {
-          return p->unhandled_stopped();
+#if MP_CORO_LANG_FRAME_HOOK
+          return set_stopped(h);  // the untyped handle reaches `unhandled_stopped()` through the frame
+#else
+          (void)h;
+          return p->unhandled_stopped();  // WORKAROUND(no compiler support)
+#endif
         }
         static constexpr void await_resume() noexcept {}
       };
