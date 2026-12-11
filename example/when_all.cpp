@@ -124,13 +124,13 @@ int main()
     {
       // a range of tasks with results: moved into the group, or awaited in place
       std::vector<task<int>> v;
-      for (int i = 0; i < 3; ++i) v.push_back(make_task(async([i] { return i; })));
-      const std::vector<int> moved = sync_await(when_all(std::move(v)));
+      for (int i = 0; i < 3; ++i) v.push_back(make_task(async([i] { return i; }), frame_context{}));
+      const std::vector<int> moved = sync_await(when_all(std::move(v))).value();
       std::cout << "moved: " << moved[0] << moved[1] << moved[2] << '\n';
 
       std::vector<task<int>> w;
-      for (int i = 0; i < 3; ++i) w.push_back(make_task(async([i] { return 10 * i; })));
-      const auto in_place = sync_await(when_all(w));  // references to the results kept in `w`
+      for (int i = 0; i < 3; ++i) w.push_back(make_task(async([i] { return 10 * i; }), frame_context{}));
+      const auto in_place = sync_await(when_all(w)).value();  // references to the results kept in `w`
       std::cout << "in place: " << in_place[0].get() << ' ' << in_place[1].get() << ' ' << in_place[2].get() << '\n';
     }
   } catch (const std::exception& ex) {

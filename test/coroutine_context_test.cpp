@@ -272,6 +272,8 @@ static_assert(!mp_coro::may_stop<std::suspend_always>);
 static_assert(mp_coro::may_stop<decltype(mp_coro::when_all(std::suspend_never{}, stopped_now{}))>);
 static_assert(!mp_coro::may_stop<decltype(mp_coro::when_all(never_stops{}, never_stops{}))>);
 static_assert(mp_coro::may_stop<decltype(mp_coro::when_all(std::declval<std::vector<task<void>>&>()))>);
+static_assert(mp_coro::may_stop<decltype(mp_coro::when_all(std::declval<std::vector<task<int>>>()))>);
+static_assert(mp_coro::may_stop<decltype(mp_coro::when_all(std::declval<std::vector<task<int>>&>()))>);
 
 task<int> stops_by_itself(CALLER_CONTEXT)
 {
