@@ -377,7 +377,7 @@ blocking_root<T> make_blocking_root(task<T> t)
 
 /// Blocks until `t` completes; an empty optional means it completed as stopped.
 template<typename T>
-[[nodiscard]] std::optional<nonvoid_t<T>> sync_await(task<T> t, inplace_stop_token token)
+[[nodiscard]] std::optional<nonvoid_t<T>> sync_await(task<T> t, inplace_stop_token token = {})
 {
   return detail::make_blocking_root(std::move(t)).run(token);
 }

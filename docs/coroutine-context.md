@@ -61,10 +61,13 @@ The branch's version of this code, written without compiler support, is `example
 frame hook. In the branch the two halves are separate types: `frame_context` belongs to `basic_task` (frame hook);
 the awaiter signal is `resumed::task`, which allocates with `operator new`. The user writes the same code for both.
 
-`sync_await(t, token)` returns `std::optional<T>`, empty when the chain completed as stopped, whether through `token`
-or because an awaited operation (`just_stopped()`, for example) completed as stopped; `std::this_thread::sync_wait`
-returns `std::optional<std::tuple<Ts...>>` for the same reason. A root that returns plain `T` cannot await a task
-that may stop: by the rule below that is ill-formed (the emulation throws `operation_stopped`).
+`sync_await(t)` and `sync_await(t, token)` return `std::optional<T>` when `t` may complete as stopped (its awaiter
+declares `await_stopped()`), and `T` otherwise. The optional is empty when the chain completed as stopped, whether
+a stop was requested through `token` or an awaited operation decided to stop by itself (`just_stopped()`, for
+example); `std::this_thread::sync_wait` returns `std::optional<std::tuple<Ts...>>` for the same reason. So
+`sync_await` is itself an adaptor that handles the stop, and the token is only an extra argument. In the branch
+the experimental task types always may stop; `mp_coro::sync_await` on the library's existing awaitables still
+returns `T`.
 
 The branch has no compiler support, so the caller writes what the compiler would generate
 (`auto ctx = co_await ex::current_context;` once per body, then `co_await leaf(x, ctx)`). The compiler would pass the

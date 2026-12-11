@@ -339,7 +339,7 @@ stoppable_root<T> make_stoppable_root(basic_task<T, AllocPolicy> t)
 
 /// Blocks until `t` completes; an empty optional means it completed as stopped.
 template<typename T, typename AllocPolicy>
-[[nodiscard]] std::optional<nonvoid_t<T>> sync_await(basic_task<T, AllocPolicy> t, inplace_stop_token token)
+[[nodiscard]] std::optional<nonvoid_t<T>> sync_await(basic_task<T, AllocPolicy> t, inplace_stop_token token = {})
 {
   return detail::make_stoppable_root(std::move(t)).run(token);
 }
