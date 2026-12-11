@@ -34,7 +34,7 @@
 
 namespace mp_coro {
 
-template<typename T = void, typename Allocator = void>
+template<typename T = void>
 class [[nodiscard]] task {
 public:
   using value_type = T;
