@@ -198,8 +198,20 @@ public:
   }
 
 #if !MP_CORO_LANG_AWAIT_STOPPED
-  // WORKAROUND(no compiler support): true when the exception being handled is the emulated stop
-  [[nodiscard]] bool unwound_by_stop() const noexcept { return stopped_; }
+  // WORKAROUND(no compiler support): true when the exception being handled is the emulated stop. It is recognized
+  // by its type, not by `stopped_`: a `catch (...)` may have swallowed the stop and the body may have failed later,
+  // and then the failure wins.
+  [[nodiscard]] bool unwound_by_stop() noexcept
+  {
+    try {
+      throw;
+    } catch (const stop_unwind&) {
+      return true;
+    } catch (...) {
+      stopped_ = false;
+      return false;
+    }
+  }
 #endif
 };
 

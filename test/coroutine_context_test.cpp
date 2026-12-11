@@ -31,6 +31,7 @@
 #include <mp-coro/task.h>
 #include <mp-coro/when_all.h>
 #include <mp-coro/when_any.h>
+#include <chrono>
 #include <coroutine>
 #include <cstdio>
 #include <cstdlib>
@@ -313,6 +314,35 @@ void catch_all_and_the_stop_in_each_mode()
 #endif
 }
 
+// A `catch (...)` that swallowed the emulated stop, then a real failure: the failure is not lost.
+task<int> catch_all_then_fail(CALLER_CONTEXT)
+{
+  try {
+    co_await mp_coro::stop_if_requested;
+  } catch (...) {
+    throw std::runtime_error("failed after the stop");
+  }
+  co_return 0;
+}
+
+void a_failure_after_a_swallowed_stop_is_not_lost()
+{
+  inplace_stop_source src;
+  src.request_stop();
+#if MP_CORO_LANG_AWAIT_STOPPED
+  CHECK(!mp_coro::sync_await(catch_all_then_fail(frame_context{}), src.get_token()));  // no handler sees the stop
+#else
+  // WORKAROUND(no compiler support): the handler sees the emulated stop, and what it throws is reported
+  bool thrown = false;
+  try {
+    (void)mp_coro::sync_await(catch_all_then_fail(frame_context{}), src.get_token());
+  } catch (const std::runtime_error&) {
+    thrown = true;
+  }
+  CHECK(thrown);
+#endif
+}
+
 // ---- when_all ----
 
 task<int> fails(CALLER_CONTEXT)
@@ -332,6 +362,38 @@ void when_all_a_failure_stops_the_siblings()
   }
   CHECK(caught);
   CHECK((events == std::vector<std::string>{"~waiter"}));
+}
+
+// resumes the awaiting coroutine on another thread, later; it cannot be stopped
+struct resume_later {
+  static bool await_ready() noexcept { return false; }
+  static void await_suspend(std::coroutine_handle<> h)
+  {
+    std::thread([h] {
+      std::this_thread::sleep_for(std::chrono::milliseconds(20));
+      h.resume();
+    }).detach();
+  }
+  static void await_resume() noexcept {}
+};
+
+task<int> fails_later(CALLER_CONTEXT)
+{
+  co_await resume_later{};
+  throw std::logic_error("failed later");
+}
+
+void when_all_rethrows_the_exception_that_arrived_first()
+{
+  bool runtime_error_caught = false;
+  try {
+    // the first argument fails last
+    (void)mp_coro::sync_await(mp_coro::when_all(fails_later(frame_context{}), fails(frame_context{})));
+  } catch (const std::runtime_error&) {
+    runtime_error_caught = true;
+  } catch (const std::logic_error&) {
+  }
+  CHECK(runtime_error_caught);
 }
 
 void when_all_a_stopped_child_stops_the_siblings_and_the_group()
@@ -467,7 +529,9 @@ int main()
   a_stop_requested_before_the_leaf_suspends();
   a_chain_may_stop_without_a_stop_token();
   catch_all_and_the_stop_in_each_mode();
+  a_failure_after_a_swallowed_stop_is_not_lost();
   when_all_a_failure_stops_the_siblings();
+  when_all_rethrows_the_exception_that_arrived_first();
   when_all_a_stopped_child_stops_the_siblings_and_the_group();
   when_all_the_awaiting_coroutine_stop_token_reaches_every_child();
   when_all_completes_with_values();

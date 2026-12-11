@@ -40,7 +40,7 @@ public:
     static std::suspend_never final_suspend() noexcept { return {}; }
     static eager_task get_return_object() noexcept { return {}; }
     static void return_void() noexcept {}
-    void unhandled_exception() const noexcept
+    void unhandled_exception() noexcept
     {
 #if !MP_CORO_LANG_AWAIT_STOPPED
       if (this->unwound_by_stop()) return;  // WORKAROUND(no compiler support)

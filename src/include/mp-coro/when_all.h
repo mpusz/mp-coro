@@ -31,6 +31,7 @@
 #include <coroutine>
 #include <cstdint>
 #include <functional>
+#include <memory>
 #include <optional>
 #include <ranges>
 #include <tuple>
@@ -45,11 +46,15 @@ class when_all_sync : noncopyable {
   std::atomic<std::size_t> counter_;
   std::coroutine_handle<> continuation_;
   inplace_stop_source* stop_source_ = nullptr;
+  std::atomic<const void*> first_failure_{nullptr};  // the operation whose exception arrived first
 public:
   explicit constexpr when_all_sync(std::size_t count) noexcept : counter_(count + 1)  // +1 for attaching a continuation
   {
   }
-  when_all_sync(when_all_sync&& other) noexcept : counter_(other.counter_.load()), continuation_(other.continuation_) {}
+  when_all_sync(when_all_sync&& other) noexcept :
+      counter_(other.counter_.load()), continuation_(other.continuation_), first_failure_(other.first_failure_.load())
+  {
+  }
 
   void set_stop_source(inplace_stop_source& source) noexcept { stop_source_ = &source; }
 
@@ -58,6 +63,10 @@ public:
   template<typename Promise>
   void on_completion(Promise& p) noexcept
   {
+    if (p.has_exception()) {
+      const void* expected = nullptr;
+      first_failure_.compare_exchange_strong(expected, std::addressof(p), std::memory_order_relaxed);
+    }
     if (p.stopped() || p.has_exception()) request_stop();
   }
 
@@ -94,8 +103,8 @@ public:
   // the awaitable completion.
   [[nodiscard]] bool is_ready() const { return static_cast<bool>(continuation_); }
 
-  // The result of the group, as in `std::execution::when_all`: the first exception if any operation failed,
-  // otherwise stopped if any stopped, otherwise all the values.
+  // The result of the group, as in `std::execution::when_all`: the exception that arrived first if any operation
+  // failed, otherwise stopped if any stopped, otherwise all the values.
   template<typename T>
   [[nodiscard]] bool group_stopped(T& tasks, inplace_stop_token) const;
   template<typename T>
@@ -136,15 +145,6 @@ bool any_task(T& container, Pred pred)
     return std::apply([&](auto&... tasks) { return (... || pred(tasks)); }, container);
 }
 
-// An exception wins over a stop (as in `std::execution::when_all`): the first one is rethrown.
-template<typename T>
-void rethrow_first_exception(T& container)
-{
-  any_task(container, [](auto& t) {
-    if (t.failed()) (void)t.get();
-    return false;
-  });
-}
 
 template<typename T>
 decltype(auto) make_all_results(T&& container)
@@ -187,7 +187,13 @@ bool when_all_sync::group_stopped(T& tasks, inplace_stop_token) const
 template<typename T>
 void when_all_sync::rethrow(T& tasks) const
 {
-  rethrow_first_exception(tasks);
+  // an exception wins over a stop (as in `std::execution::when_all`): the one that arrived first is rethrown
+  const void* const first = first_failure_.load(std::memory_order_relaxed);
+  if (first == nullptr) return;
+  any_task(tasks, [&](auto& t) {
+    if (t.id() == first) (void)t.get();
+    return false;
+  });
 }
 
 template<typename T>
