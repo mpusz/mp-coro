@@ -32,17 +32,18 @@ endfunction()
 
 find_package(Threads REQUIRED)
 
-add_example(async_read_file mp-coro::mp-coro Threads::Threads)
 add_example(concepts mp-coro::mp-coro)
 add_example(generator mp-coro::mp-coro)
-add_example(run_async mp-coro::mp-coro Threads::Threads)
-add_example(simple_async_tasks mp-coro::mp-coro Threads::Threads)
-add_example(simple_tasks mp-coro::mp-coro)
-add_example(sleep_for mp-coro::mp-coro)
 add_example(when_all mp-coro::mp-coro Threads::Threads)
 
-# The caller context and the stopped completion, written as proposed: they need a compiler with the language rules.
+# The examples below are written as proposed: every task coroutine takes its caller's context in a default argument,
+# `frame_context = current_coroutine_context()`. They need a compiler with the language rules.
 if(${projectPrefix}COROUTINE_LANGUAGE_RULES)
+    add_example(async_read_file mp-coro::mp-coro Threads::Threads)
+    add_example(run_async mp-coro::mp-coro Threads::Threads)
+    add_example(simple_async_tasks mp-coro::mp-coro Threads::Threads)
+    add_example(simple_tasks mp-coro::mp-coro)
+    add_example(sleep_for mp-coro::mp-coro)
     add_example(coroutine_context mp-coro::mp-coro Threads::Threads)
 
     # interoperation with std::execution, when stdexec is available (e.g. `conan ... -o with_stdexec=True`)

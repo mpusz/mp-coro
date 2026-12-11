@@ -44,6 +44,8 @@
 #include <thread>
 
 using mp_coro::task;
+using mp_coro::current_coroutine_context;
+using mp_coro::frame_context;
 using mp_coro::experimental::as_sender;
 
 namespace {
@@ -61,18 +63,18 @@ struct trace {
 
 // ---- the same chain twice ----
 
-task<int> leaf()
+task<int> leaf(frame_context = current_coroutine_context())
 {
   trace t("leaf");
   co_await mp_coro::stop_if_requested;
   co_return 1;
 }
-task<int> middle()
+task<int> middle(frame_context = current_coroutine_context())
 {
   trace t("middle");
   co_return 1 + co_await leaf();
 }
-task<int> top()
+task<int> top(frame_context = current_coroutine_context())
 {
   trace t("top");
   co_return 1 + co_await middle();
@@ -101,7 +103,7 @@ void destructor_order()
   {
     mp_coro::inplace_stop_source stopped;
     stopped.request_stop();
-    const auto r = mp_coro::sync_await(top(), stopped.get_token());
+    const auto r = mp_coro::sync_await(top(frame_context{}), stopped.get_token());
     std::printf("    sync_await returned %s\n", r ? "a value" : "stopped");
   }
   std::puts("std::execution::task, the leaf awaits just_stopped():");
@@ -113,13 +115,13 @@ void destructor_order()
 
 // ---- a stop requested from another thread ----
 
-task<int> waiter()
+task<int> waiter(frame_context = current_coroutine_context())
 {
   trace t("waiter");
   co_await mp_coro::until_stopped{};
   co_return 0;
 }
-task<int> waiter_parent()
+task<int> waiter_parent(frame_context = current_coroutine_context())
 {
   trace t("parent");
   co_return co_await waiter();
@@ -130,14 +132,14 @@ void stop_from_another_thread()
   std::puts("mp_coro::task, stop requested on another thread:");
   mp_coro::inplace_stop_source src;
   std::thread stopper([&] { src.request_stop(); });
-  const auto r = mp_coro::sync_await(waiter_parent(), src.get_token());
+  const auto r = mp_coro::sync_await(waiter_parent(frame_context{}), src.get_token());
   stopper.join();
   std::printf("    sync_await returned %s\n", r ? "a value" : "stopped");
 }
 
 // ---- senders in a task, and a task as a sender ----
 
-task<int> awaits_senders(exec::single_thread_context& ctx)
+task<int> awaits_senders(exec::single_thread_context& ctx, frame_context = current_coroutine_context())
 {
   int v = co_await stdexec::just(40);
   co_await stdexec::schedule(ctx.get_scheduler());
@@ -146,7 +148,7 @@ task<int> awaits_senders(exec::single_thread_context& ctx)
   co_return v;
 }
 
-task<int> awaits_just_stopped()
+task<int> awaits_just_stopped(frame_context = current_coroutine_context())
 {
   trace t("awaits just_stopped");
   co_await stdexec::just_stopped();  // completes this task as stopped, like any other stop
@@ -155,19 +157,20 @@ task<int> awaits_just_stopped()
 
 stdexec::task<int> std_task_awaiting_task()
 {
-  // std::execution::task awaits an mp_coro::task through its sender
-  co_return co_await as_sender(middle()) + 100;
+  // std::execution::task awaits an mp_coro::task through its sender. Its promise has no `context()`, so it names
+  // the context: `frame_context{}` is `operator new`.
+  co_return co_await as_sender(middle(frame_context{})) + 100;
 }
 
 stdexec::task<int> five() { co_return 5; }
 
-task<int> task_awaiting_std_task()
+task<int> task_awaiting_std_task(frame_context = current_coroutine_context())
 {
   // and an mp_coro::task awaits a std::execution::task (a sender)
   co_return co_await five() + 1000;
 }
 
-task<int> fails_on(exec::single_thread_context& ctx)
+task<int> fails_on(exec::single_thread_context& ctx, frame_context = current_coroutine_context())
 {
   co_await stdexec::schedule(ctx.get_scheduler());
   throw std::runtime_error("sibling failed");
@@ -178,11 +181,11 @@ void interop()
   exec::single_thread_context ctx;
   std::puts("senders awaited in an mp_coro::task:");
   {
-    const auto r = stdexec::sync_wait(as_sender(awaits_senders(ctx)));
+    const auto r = stdexec::sync_wait(as_sender(awaits_senders(ctx, frame_context{})));
     std::printf("    value %d\n", r ? std::get<0>(*r) : -1);
   }
   {
-    const auto r = stdexec::sync_wait(as_sender(awaits_just_stopped()));
+    const auto r = stdexec::sync_wait(as_sender(awaits_just_stopped(frame_context{})));
     std::printf("    co_await just_stopped(): %s\n", r ? "a value" : "stopped");
   }
   std::puts("std::execution::task and mp_coro::task awaiting each other:");
@@ -191,19 +194,21 @@ void interop()
     std::printf("    value %d\n", r ? std::get<0>(*r) : -1);
   }
   {
-    const auto r = stdexec::sync_wait(as_sender(task_awaiting_std_task()));
+    const auto r = stdexec::sync_wait(as_sender(task_awaiting_std_task(frame_context{})));
     std::printf("    value %d\n", r ? std::get<0>(*r) : -1);
   }
   std::puts("stdexec::when_all: the sibling fails, the waiting task is stopped and unwinds:");
   try {
-    (void)stdexec::sync_wait(stdexec::when_all(as_sender(waiter_parent()), as_sender(fails_on(ctx))));
+    (void)stdexec::sync_wait(
+      stdexec::when_all(as_sender(waiter_parent(frame_context{})), as_sender(fails_on(ctx, frame_context{}))));
     std::puts("    no exception (wrong)");
   } catch (const std::runtime_error& e) {
     std::printf("    when_all failed with: %s\n", e.what());
   }
   std::puts("stdexec::when_all: the sibling completes as stopped:");
   {
-    const auto r = stdexec::sync_wait(stdexec::when_all(as_sender(waiter_parent()), as_sender(awaits_just_stopped())));
+    const auto r = stdexec::sync_wait(
+      stdexec::when_all(as_sender(waiter_parent(frame_context{})), as_sender(awaits_just_stopped(frame_context{}))));
     std::printf("    when_all: %s\n", r ? "a value" : "stopped");
   }
 }

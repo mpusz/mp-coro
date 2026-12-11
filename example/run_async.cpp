@@ -28,20 +28,23 @@
 #include <optional>
 #include <syncstream>
 
-mp_coro::task<int> foo()
+using mp_coro::current_coroutine_context;
+using mp_coro::frame_context;
+
+mp_coro::task<int> foo(frame_context = current_coroutine_context())
 {
   const int res = co_await mp_coro::async([] { return 42; });
   co_await mp_coro::async([&] { std::cout << "Result: " << res << std::endl; });
   co_return res + 23;
 }
 
-mp_coro::task<> bar()
+mp_coro::task<> bar(frame_context = current_coroutine_context())
 {
   const auto res = co_await foo();
   std::cout << "Result of foo: " << res << std::endl;
 }
 
-mp_coro::task<int> boo()
+mp_coro::task<int> boo(frame_context = current_coroutine_context())
 {
   const int res = co_await mp_coro::async([] {
     std::cout << "About to throw an exception\n";
@@ -53,7 +56,7 @@ mp_coro::task<int> boo()
   co_return res;
 }
 
-mp_coro::task<> example()
+mp_coro::task<> example(frame_context = current_coroutine_context())
 {
   co_await bar();
   const auto res = co_await boo();
@@ -76,9 +79,9 @@ void test(mp_coro::task<T> t)
 int main()
 {
   try {
-    test(example());
-    test(boo());
-    test(mp_coro::make_task(mp_coro::async([] { return 123; })));
+    test(example(frame_context{}));
+    test(boo(frame_context{}));
+    test(mp_coro::make_task(mp_coro::async([] { return 123; }), frame_context{}));
   } catch (const std::exception& ex) {
     std::cout << "Unhandled exception: " << ex.what() << "\n";
   }

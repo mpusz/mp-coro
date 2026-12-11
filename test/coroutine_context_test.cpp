@@ -30,6 +30,7 @@
 #include <mp-coro/sync_await.h>
 #include <mp-coro/task.h>
 #include <mp-coro/when_all.h>
+#include <mp-coro/when_any.h>
 #include <coroutine>
 #include <cstdio>
 #include <cstdlib>
@@ -57,7 +58,7 @@ using mp_coro::task;
 // The same tests in both modes. With the language rule the caller context is a default argument; without it the
 // caller passes it explicitly, which is what the compiler generates.
 #if MP_CORO_LANG_COROUTINE_CONTEXT
-#define CALLER_CONTEXT_AS(name) [[maybe_unused]] frame_context name = __builtin_current_coroutine_context()
+#define CALLER_CONTEXT_AS(name) [[maybe_unused]] frame_context name = mp_coro::current_coroutine_context()
 #define WITH_CONTEXT(...) (__VA_ARGS__)
 #else
 #define CALLER_CONTEXT_AS(name) [[maybe_unused]] frame_context name
@@ -144,9 +145,8 @@ void every_frame_comes_from_the_root_context()
 
 void an_empty_context_allocates_with_operator_new() { CHECK(mp_coro::sync_await(top(frame_context{})) == 102); }
 
-task<int> no_context_parameter() { co_return co_await leaf(frame_context{}); }
-
-void a_task_without_a_context_parameter_still_works() { CHECK(mp_coro::sync_await(no_context_parameter()) == 100); }
+// A task coroutine without a `frame_context` parameter is ill-formed, so a context is never dropped halfway down:
+//   task<int> no_context_parameter() { co_return co_await leaf(frame_context{}); }  // static_assert fails
 
 // A coroutine lambda gets the context like any coroutine: its default argument is evaluated in the caller.
 [[gnu::noinline]] task<int> calls_a_lambda(CALLER_CONTEXT)
@@ -201,27 +201,27 @@ void a_stop_can_be_handled_around_one_await()
   CHECK((events == std::vector<std::string>{"~leaf", "~middle", "handler: stopped", "~handler"}));
 }
 
-task<int> throws()
+task<int> throws(CALLER_CONTEXT)
 {
   trace t("thrower");
   co_await mp_coro::stop_if_requested;
   throw std::runtime_error("boom");
 }
 
-task<int> awaits_thrower() { co_return co_await throws(); }
+task<int> awaits_thrower(CALLER_CONTEXT) { co_return co_await throws WITH_CONTEXT(); }
 
 void exceptions_still_travel_as_exceptions()
 {
   bool caught = false;
   try {
-    (void)mp_coro::sync_await(awaits_thrower());
+    (void)mp_coro::sync_await(awaits_thrower(frame_context{}));
   } catch (const std::runtime_error&) {
     caught = true;
   }
   CHECK(caught);
 }
 
-task<int> waits_for_stop()
+task<int> waits_for_stop(CALLER_CONTEXT)
 {
   trace t("waiter");
   co_await mp_coro::until_stopped{};
@@ -229,14 +229,14 @@ task<int> waits_for_stop()
   co_return 0;
 }
 
-task<int> awaits_waiter() { co_return co_await waits_for_stop(); }
+task<int> awaits_waiter(CALLER_CONTEXT) { co_return co_await waits_for_stop WITH_CONTEXT(); }
 
 void a_stop_from_another_thread_resumes_and_unwinds_there()
 {
   for (int i = 0; i < 200; ++i) {
     inplace_stop_source src;
     std::thread stopper([&] { src.request_stop(); });
-    const auto r = mp_coro::sync_await(awaits_waiter(), src.get_token());
+    const auto r = mp_coro::sync_await(awaits_waiter(frame_context{}), src.get_token());
     stopper.join();
     CHECK(!r);
   }
@@ -246,7 +246,7 @@ void a_stop_requested_before_the_leaf_suspends()
 {
   inplace_stop_source src;
   src.request_stop();
-  CHECK(!mp_coro::sync_await(awaits_waiter(), src.get_token()));
+  CHECK(!mp_coro::sync_await(awaits_waiter(frame_context{}), src.get_token()));
 }
 
 // a leaf that reports "stopped" without a stop token
@@ -272,7 +272,7 @@ static_assert(mp_coro::may_stop<decltype(mp_coro::when_all(std::suspend_never{},
 static_assert(!mp_coro::may_stop<decltype(mp_coro::when_all(never_stops{}, never_stops{}))>);
 static_assert(mp_coro::may_stop<decltype(mp_coro::when_all(std::declval<std::vector<task<void>>&>()))>);
 
-task<int> stops_by_itself()
+task<int> stops_by_itself(CALLER_CONTEXT)
 {
   trace t("self-stopping");
   co_await stopped_now{};
@@ -282,11 +282,11 @@ task<int> stops_by_itself()
 void a_chain_may_stop_without_a_stop_token()
 {
   events.clear();
-  CHECK(!mp_coro::sync_await(stops_by_itself()));
+  CHECK(!mp_coro::sync_await(stops_by_itself(frame_context{})));
   CHECK((events == std::vector<std::string>{"~self-stopping"}));
 }
 
-task<int> catch_all_and_the_stop()
+task<int> catch_all_and_the_stop(CALLER_CONTEXT)
 {
   trace t("catcher");
   try {
@@ -304,7 +304,7 @@ void catch_all_and_the_stop_in_each_mode()
   inplace_stop_source src;
   src.request_stop();
   // in both modes the task completes as stopped
-  CHECK(!mp_coro::sync_await(catch_all_and_the_stop(), src.get_token()));
+  CHECK(!mp_coro::sync_await(catch_all_and_the_stop(frame_context{}), src.get_token()));
 #if MP_CORO_LANG_AWAIT_STOPPED
   CHECK((events == std::vector<std::string>{"~catcher"}));  // no handler sees the stop
 #else
@@ -315,7 +315,7 @@ void catch_all_and_the_stop_in_each_mode()
 
 // ---- when_all ----
 
-task<int> fails()
+task<int> fails(CALLER_CONTEXT)
 {
   co_await std::suspend_never{};
   throw std::runtime_error("sibling failed");
@@ -326,7 +326,7 @@ void when_all_a_failure_stops_the_siblings()
   events.clear();
   bool caught = false;
   try {
-    (void)mp_coro::sync_await(mp_coro::when_all(waits_for_stop(), fails()));
+    (void)mp_coro::sync_await(mp_coro::when_all(waits_for_stop(frame_context{}), fails(frame_context{})));
   } catch (const std::runtime_error&) {
     caught = true;
   }
@@ -337,7 +337,7 @@ void when_all_a_failure_stops_the_siblings()
 void when_all_a_stopped_child_stops_the_siblings_and_the_group()
 {
   events.clear();
-  CHECK(!mp_coro::sync_await(mp_coro::when_all(waits_for_stop(), stops_by_itself())));
+  CHECK(!mp_coro::sync_await(mp_coro::when_all(waits_for_stop(frame_context{}), stops_by_itself(frame_context{}))));
   CHECK(events.size() == 2);
 }
 
@@ -346,7 +346,8 @@ void when_all_the_awaiting_coroutine_stop_token_reaches_every_child()
   for (int i = 0; i < 100; ++i) {
     inplace_stop_source src;
     std::thread stopper([&] { src.request_stop(); });
-    CHECK(!mp_coro::sync_await(mp_coro::when_all(waits_for_stop(), awaits_waiter()), src.get_token()));
+    CHECK(!mp_coro::sync_await(mp_coro::when_all(waits_for_stop(frame_context{}), awaits_waiter(frame_context{})),
+                               src.get_token()));
     stopper.join();
   }
 }
@@ -357,13 +358,64 @@ void when_all_completes_with_values()
   CHECK(r && std::get<0>(*r) == 102 && std::get<1>(*r) == 102);
 }
 
+// ---- when_any ----
+
+task<int> value_of(int v, CALLER_CONTEXT) { co_return v; }
+
+void when_any_the_first_value_wins_and_stops_the_others()
+{
+  events.clear();
+  const std::optional<int> r = mp_coro::sync_await(
+    mp_coro::when_any(waits_for_stop(frame_context{}), value_of(7, frame_context{}), awaits_waiter(frame_context{})));
+  CHECK(r && *r == 7);
+  CHECK(events.size() == 2);  // both waiters were stopped and unwound
+}
+
+void when_any_the_first_exception_wins()
+{
+  bool caught = false;
+  try {
+    (void)mp_coro::sync_await(mp_coro::when_any(waits_for_stop(frame_context{}), fails(frame_context{})));
+  } catch (const std::runtime_error&) {
+    caught = true;
+  }
+  CHECK(caught);
+}
+
+void when_any_a_stop_that_comes_first_wins()
+{
+  CHECK(!mp_coro::sync_await(mp_coro::when_any(stops_by_itself(frame_context{}), waits_for_stop(frame_context{}))));
+}
+
+void when_any_the_awaiting_coroutine_stop_token_stops_the_group()
+{
+  for (int i = 0; i < 100; ++i) {
+    inplace_stop_source src;
+    std::thread stopper([&] { src.request_stop(); });
+    CHECK(!mp_coro::sync_await(mp_coro::when_any(waits_for_stop(frame_context{}), awaits_waiter(frame_context{})),
+                               src.get_token()));
+    stopper.join();
+  }
+}
+
+void when_any_of_a_range()
+{
+  std::vector<task<int>> v;
+  v.push_back(waits_for_stop(frame_context{}));
+  v.push_back(value_of(3, frame_context{}));
+  const std::optional<int> r = mp_coro::sync_await(mp_coro::when_any(std::move(v)));
+  CHECK(r && *r == 3);
+}
+
 // ---- spawn ----
 
 void a_spawned_operation_may_stop()
 {
   events.clear();
   // completes as stopped: nothing to report, no `std::terminate()`
-  mp_coro::spawn([]() -> task<void> { (void)co_await stops_by_itself(); }());
+  mp_coro::spawn([](CALLER_CONTEXT_AS(lambda_ctx)) -> task<void> {
+    (void)co_await stops_by_itself WITH_CONTEXT();
+  }(frame_context{}));
   CHECK((events == std::vector<std::string>{"~self-stopping"}));
 }
 
@@ -386,7 +438,7 @@ struct legacy {
 legacy legacy_caller()
 {
   try {
-    co_return co_await stops_by_itself();
+    co_return co_await stops_by_itself(frame_context{});  // this promise has no context to give
   } catch (const mp_coro::operation_stopped&) {
     co_return -2;
   }
@@ -406,7 +458,6 @@ int main()
 {
   every_frame_comes_from_the_root_context();
   an_empty_context_allocates_with_operator_new();
-  a_task_without_a_context_parameter_still_works();
   a_coroutine_lambda_gets_the_context();
   sync_await_returns_an_optional_for_what_may_stop();
   stop_unwinds_every_level_innermost_first_before_the_root_returns();
@@ -420,6 +471,11 @@ int main()
   when_all_a_stopped_child_stops_the_siblings_and_the_group();
   when_all_the_awaiting_coroutine_stop_token_reaches_every_child();
   when_all_completes_with_values();
+  when_any_the_first_value_wins_and_stops_the_others();
+  when_any_the_first_exception_wins();
+  when_any_a_stop_that_comes_first_wins();
+  when_any_the_awaiting_coroutine_stop_token_stops_the_group();
+  when_any_of_a_range();
   a_spawned_operation_may_stop();
 #if !MP_CORO_LANG_AWAIT_STOPPED && !MP_CORO_DETAIL_HAS_COROUTINE_CONTEXT_PROTOTYPE
   emulation_a_coroutine_without_return_stopped_gets_an_exception();

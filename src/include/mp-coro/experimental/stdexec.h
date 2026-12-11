@@ -69,6 +69,10 @@ template<typename T>
 struct single_value<std::variant<std::tuple<T>>> {
   using type = T;
 };
+template<typename T, typename U, typename... Us>
+struct single_value<std::variant<std::tuple<T, U, Us...>>> {  // several values (e.g. `when_all`): a tuple
+  using type = std::tuple<T, U, Us...>;
+};
 
 /// The environment a task gives to the senders it awaits. The task has no scheduler of its own, so it reports the
 /// inline scheduler (`std::execution::task` requires one to be awaited).

@@ -25,17 +25,18 @@
 // EXPERIMENT: the creation-time context of a coroutine frame (docs/coroutine-context.md).
 //
 // A coroutine that declares a `frame_context` parameter allocates its frame from it and hands it to the coroutines it
-// creates. With the proposed language rule the caller does not name it:
+// creates. With the proposed language rule the caller does not name it (`mp_coro::current_coroutine_context()` below
+// stands for the proposed `std::current_coroutine_context()`):
 //
-//   task<int> child(int x, frame_context ctx = std::current_coroutine_context());
-//   task<int> parent(frame_context ctx = std::current_coroutine_context())
+//   task<int> child(int x, frame_context ctx = current_coroutine_context());
+//   task<int> parent(frame_context ctx = current_coroutine_context())
 //   {
 //     co_return co_await child(1);   // `child` gets `parent`'s promise.context(), i.e. `ctx`
 //   }
 //   sync_await(parent(frame_context{&arena}));   // a root names it once
 //
-// A coroutine without a `frame_context` parameter allocates with `::operator new`, as before, and its children get
-// an empty context.
+// A coroutine of a promise with this mix-in must have a `frame_context` parameter, or it is ill-formed: a context
+// cannot be lost silently halfway down a chain. A root that wants `::operator new` passes `frame_context{}`.
 
 #include <mp-coro/bits/language_support.h>
 #include <coroutine>
@@ -53,7 +54,16 @@ struct frame_context {
   friend constexpr bool operator==(const frame_context&, const frame_context&) = default;
 };
 
-#if !MP_CORO_LANG_COROUTINE_CONTEXT
+#if MP_CORO_LANG_COROUTINE_CONTEXT
+/// The context of the coroutine that calls the function whose default argument this is; written directly in a
+/// coroutine body, that coroutine's context. Like `std::source_location::current()`, the compiler evaluates the
+/// default argument below at the outermost call site. Ill-formed where that is not a coroutine.
+[[nodiscard]] inline frame_context current_coroutine_context(
+  frame_context ctx = __builtin_current_coroutine_context()) noexcept
+{
+  return ctx;
+}
+#else
 // WORKAROUND(no compiler support): `co_await current_context` yields the enclosing coroutine's `promise.context()`;
 // the caller passes it on explicitly (`co_await child(1, co_await current_context)`), which is what the compiler
 // generates for `std::current_coroutine_context()` in a default argument.
@@ -110,19 +120,17 @@ public:
   template<typename... Args>
   explicit frame_context_promise(const Args&... args) noexcept : ctx_(find_frame_context(args...))
   {
+    static_assert(has_frame_context<Args...>,
+                  "a coroutine of this task type needs a `frame_context` parameter, e.g. "
+                  "`frame_context ctx = current_coroutine_context()`");
   }
 
   template<typename... Args>
   [[nodiscard]] static void* operator new(std::size_t size, const Args&... args)
   {
-    std::pmr::memory_resource* r = nullptr;
+    std::pmr::memory_resource* const r = find_frame_context(args...).resource;
     const std::size_t total = frame_footer_offset(size) + sizeof(r);
-    void* p = nullptr;
-    if constexpr (has_frame_context<Args...>) {
-      r = find_frame_context(args...).resource;
-      p = r ? r->allocate(total, frame_alignment) : allocate_default(total);
-    } else
-      p = allocate_default(total);
+    void* const p = r ? r->allocate(total, frame_alignment) : allocate_default(total);
     std::memcpy(static_cast<char*>(p) + frame_footer_offset(size), &r, sizeof(r));
     return p;
   }

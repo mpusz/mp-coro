@@ -52,9 +52,12 @@ static new_task leaf(int x) { co_return x + 1; }
 static new_task middle(int x) { co_return co_await leaf(x) + co_await leaf(x + 1); }
 static new_task top(int x) { co_return co_await middle(x); }
 
-static mp_coro::task<int> task_leaf(int x) { co_return x + 1; }
-static mp_coro::task<int> task_middle(int x) { co_return co_await task_leaf(x) + co_await task_leaf(x + 1); }
-static mp_coro::task<int> task_top(int x) { co_return co_await task_middle(x); }
+static mp_coro::task<int> task_leaf(int x, mp_coro::frame_context) { co_return x + 1; }
+static mp_coro::task<int> task_middle(int x, mp_coro::frame_context ctx)
+{
+  co_return co_await task_leaf(x, ctx) + co_await task_leaf(x + 1, ctx);
+}
+static mp_coro::task<int> task_top(int x, mp_coro::frame_context ctx) { co_return co_await task_middle(x, ctx); }
 
 int main(int argc, char**)
 {
@@ -63,7 +66,7 @@ int main(int argc, char**)
   const long variant_a_frames = global_allocations.load() - before;
 
   before = global_allocations.load();
-  auto t = task_top(argc);
+  auto t = task_top(argc, mp_coro::frame_context{});
   const int r2 = mp_coro::sync_await(t).value();
   const long task_frames = global_allocations.load() - before;  // includes the `sync_await` frame
 

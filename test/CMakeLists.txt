@@ -42,3 +42,11 @@ if(${projectPrefix}COROUTINE_LANGUAGE_RULES)
     )
     add_test(NAME coroutine_context_test_emulated COMMAND coroutine_context_test_emulated)
 endif()
+
+# the library's `when_all` and `when_any` against std::execution's, when stdexec is available
+find_package(stdexec CONFIG QUIET)
+if(TARGET STDEXEC::stdexec)
+    add_executable(stdexec_interop_test stdexec_interop_test.cpp)
+    target_link_libraries(stdexec_interop_test PRIVATE mp-coro::mp-coro STDEXEC::stdexec Threads::Threads)
+    add_test(NAME stdexec_interop_test COMMAND stdexec_interop_test)
+endif()

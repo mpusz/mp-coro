@@ -22,8 +22,8 @@
 
 
 // The caller context and the stopped completion, written the way the proposal would have them written. Needs a
-// compiler with the language rules: the Clang prototype spells the proposed `std::current_coroutine_context()` as
-// `__builtin_current_coroutine_context()`. Every step is checked, so this doubles as a test.
+// compiler with the language rules (the Clang prototype). `mp_coro::current_coroutine_context()` stands for the
+// proposed `std::current_coroutine_context()`. Every step is checked, so this doubles as a test.
 
 #include <mp-coro/frame_context.h>
 #include <mp-coro/inplace_stop_token.h>
@@ -42,6 +42,7 @@
 #include <thread>
 #include <vector>
 
+using mp_coro::current_coroutine_context;
 using mp_coro::frame_context;
 using mp_coro::task;
 using namespace std::chrono_literals;
@@ -92,31 +93,32 @@ struct guard {
 
 // `noinline` models separately compiled coroutines (the case the allocator problem is about); with inlining,
 // Clang elides the frames altogether (HALO) and no allocator is involved.
-[[gnu::noinline]] task<int> leaf(int x, frame_context = __builtin_current_coroutine_context())
+[[gnu::noinline]] task<int> leaf(int x, frame_context = current_coroutine_context())
 {
   co_await mp_coro::stop_if_requested;  // a cancellation point
   co_return x * 2;
 }
 
-[[gnu::noinline]] task<int> middle(int x, frame_context = __builtin_current_coroutine_context())
+[[gnu::noinline]] task<int> middle(int x, frame_context = current_coroutine_context())
 {
   co_return co_await leaf(x) + co_await leaf(x + 1);  // the compiler passes this coroutine's context
 }
 
 // A plain function that returns a task is not a coroutine: it takes the context and passes it on. Its default
 // argument is evaluated in the coroutine that calls it.
-task<int> middle_twice(int x, frame_context ctx = __builtin_current_coroutine_context()) { return middle(2 * x, ctx); }
+task<int> middle_twice(int x, frame_context ctx = current_coroutine_context()) { return middle(2 * x, ctx); }
 
-[[gnu::noinline]] task<int> top(int x, frame_context = __builtin_current_coroutine_context())
+[[gnu::noinline]] task<int> top(int x, frame_context = current_coroutine_context())
 {
   co_return co_await middle(x) + co_await middle_twice(x) + 1;
 }
 
-// Does not compile: a plain function has no coroutine context to give.
+// Does not compile: a plain function has no coroutine context to give ("used in 'wrapper', which is not a
+// coroutine").
 //   task<int> wrapper(int x) { return middle(x); }
-//   error: '__builtin_current_coroutine_context()' used in 'wrapper', which is not a coroutine
 //
-// Compiles, and allocates with `operator new`: a coroutine without a `frame_context` parameter.
+// Does not compile either: a task coroutine without a `frame_context` parameter, which would silently drop the
+// context for everything below it.
 //   task<int> plain(int x) { co_return x; }
 
 void creation_time_context()
@@ -135,7 +137,7 @@ void creation_time_context()
 // 2. Await time: the stop token follows the await chain; "stopped" unwinds without an exception.
 // ---------------------------------------------------------------------------------------------------------------
 
-[[gnu::noinline]] task<int> worker(int depth, frame_context = __builtin_current_coroutine_context())
+[[gnu::noinline]] task<int> worker(int depth, frame_context = current_coroutine_context())
 {
   guard g{"worker " + std::to_string(depth)};
   if (depth == 0) {
@@ -161,7 +163,7 @@ void stop_before_start()
 // 3. Handling a stop in the body (what a `stopped { ... }` handler would do).
 // ---------------------------------------------------------------------------------------------------------------
 
-[[gnu::noinline]] task<int> with_fallback(frame_context = __builtin_current_coroutine_context())
+[[gnu::noinline]] task<int> with_fallback(frame_context = current_coroutine_context())
 {
   guard g{"with_fallback"};
   try {
@@ -189,14 +191,14 @@ void stop_handled_in_body()
 // 4. A stop requested from another thread while a leaf is suspended (pending I/O).
 // ---------------------------------------------------------------------------------------------------------------
 
-[[gnu::noinline]] task<int> pending_io(frame_context = __builtin_current_coroutine_context())
+[[gnu::noinline]] task<int> pending_io(frame_context = current_coroutine_context())
 {
   guard g{"pending_io"};
   co_await mp_coro::until_stopped{};  // suspended until the stop arrives
   co_return 42;                       // never reached
 }
 
-[[gnu::noinline]] task<int> session(frame_context = __builtin_current_coroutine_context())
+[[gnu::noinline]] task<int> session(frame_context = current_coroutine_context())
 {
   guard g{"session"};
   co_return co_await pending_io();
@@ -220,13 +222,13 @@ void stop_from_another_thread()
 // 5. A group: one operation that fails or stops asks the others to stop (as `std::execution::when_all` does).
 // ---------------------------------------------------------------------------------------------------------------
 
-[[gnu::noinline]] task<int> fails(frame_context = __builtin_current_coroutine_context())
+[[gnu::noinline]] task<int> fails(frame_context = current_coroutine_context())
 {
   throw std::runtime_error("no connection");
   co_return 0;
 }
 
-[[gnu::noinline]] task<int> first_of_two(frame_context = __builtin_current_coroutine_context())
+[[gnu::noinline]] task<int> first_of_two(frame_context = current_coroutine_context())
 {
   // `pending_io()` waits for a stop that nobody outside requests: the failure of `fails()` requests it
   const auto [a, b] = co_await mp_coro::when_all(pending_io(), fails());

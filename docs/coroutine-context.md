@@ -55,15 +55,18 @@ std::optional<int> r = mp_coro::sync_await(fallback(frame_context{&arena}), stop
 // empty when the chain completed as stopped
 ```
 
-The Clang prototype spells `std::current_coroutine_context()` as `__builtin_current_coroutine_context()`; otherwise
-this is the code of `example/coroutine_context.cpp`, which checks every step.
+This is the code of `example/coroutine_context.cpp`, which checks every step, with `mp_coro::current_coroutine_context()`
+in place of `std::current_coroutine_context()`. Like `std::source_location::current()`, it is an ordinary function
+whose own default argument is the compiler's builtin (`__builtin_current_coroutine_context()` in the prototype); the
+compiler evaluates that default argument at the outermost call site.
 
 - **One template parameter.** `mp_coro::task<T>` has neither the allocator nor the stop token nor an environment in
-  its type. The allocator travels as a call parameter, the stop token through the await. A coroutine without a
-  `frame_context` parameter still compiles and allocates with `operator new`.
-- **A missing context does not compile.** `std::current_coroutine_context()` in a function that is not a coroutine is
-  ill-formed: a plain function that returns a task takes the context as a parameter and passes it on. A root
-  (`main`, a callback, a coroutine of another type) passes the context explicitly, as above.
+  its type. The allocator travels as a call parameter, the stop token through the await.
+- **A missing context does not compile.** A `task` coroutine without a `frame_context` parameter is ill-formed (the
+  library's promise constructor says so in a `static_assert`), so a context cannot be dropped halfway down a chain.
+  `std::current_coroutine_context()` in a function that is not a coroutine is ill-formed too: a plain function that
+  returns a task takes the context as a parameter and passes it on. A root (`main`, a callback, a coroutine of
+  another type) passes the context explicitly, as above; `frame_context{}` means `operator new`.
 - **Stopped is a third completion.** A coroutine that awaits something that completes as stopped leaves every scope
   (the destructors run, no `catch` sees it, `catch (...)` included), its promise's `return_stopped()` runs, then
   `final_suspend`. Its own awaiter then reports the stop to its parent, and so on up to the first adaptor that
@@ -88,7 +91,7 @@ this is the code of `example/coroutine_context.cpp`, which checks every step.
 
 ## The language rules
 
-Implemented in Clang, branch `coroutine-context` of the LLVM fork (commits `4831687370` and `8a87dec0ac`, on LLVM
+Implemented in Clang, branch `coroutine-context` of the LLVM fork (commits `4831687370`, `8a87dec0ac` and `fd9bab9fac`, on LLVM
 `main` 24.0.0git). The note `clang/docs/CoroutineContextPrototype.md` there describes the prototype and lists 13
 wording questions it raised.
 
@@ -103,8 +106,31 @@ wording questions it raised.
 - **[dcl.fct.def.coroutine]**: the optional promise member `context()`.
 - Nothing else changes. The parameter reaches `operator new` and the promise constructor through today's parameter
   preview. It is an ordinary parameter, so there is no ABI change.
-- A later, bigger step could make the parameter implicit, keyed on the return type, so declarations do not mention it
-  either. That needs implicit parameters and an ABI change, and is out of scope here.
+- A later, bigger step could make the parameter implicit; see the next section.
+
+### A later step: an implicit context parameter
+
+With the rule above, every coroutine of the task type declares `frame_context = std::current_coroutine_context()`.
+The examples on this branch show the cost: it is the one line that changes in every coroutine. The parameter could
+instead be implicit:
+
+- The promise type opts in, for example with a member `using context_type = frame_context;`. Every coroutine whose
+  promise declares it gets a hidden parameter of that type, and the promise constructor and `operator new` see it
+  as they see the explicit one today.
+- Every call to such a coroutine from a coroutine passes `promise.context()` of the caller; a root names the context
+  with some explicit form. Because the parameter is keyed on the return type, a call through a function pointer
+  passes it too, which a default argument cannot do.
+
+This is an ABI change, and its scope decides whether it is acceptable:
+
+- **A task type that opts in when it is introduced** changes no existing binary: no function with that return type
+  was compiled without the hidden parameter.
+- **A task type that already shipped cannot opt in later.** Adding the parameter changes the calling convention of
+  every coroutine that returns it, so code compiled before and after the change would not link together. For
+  `std::execution::task`, this means deciding before it ships in an implementation, or never.
+
+Open questions for that paper: how a root and a foreign coroutine name the context; whether the hidden parameter is
+part of the function type (it decides what `std::function<task<int>(int)>` stores); and mangling.
 
 ### Await time: `await_stopped()` and `return_stopped()`
 
@@ -217,7 +243,7 @@ Capy sources read at `cppalliance/capy` `b2c6d83` (2026-12-09).
 | Declaration | `task<T> f(socket&)` | `task<T> f(socket&, frame_context = std::current_coroutine_context())` |
 | Call site | `co_await f(s)` | `co_await f(s)` |
 | Launch | `run_async(ex, token)(f(s))`: the wrapper sets the thread-local slot in its constructor, before `f(s)` is evaluated | `sync_await(f(s, frame_context{&arena}), token)`: the context is an argument |
-| Forgetting the allocator | compiles; the frame silently comes from the default resource (P4506R0 §5) | a coroutine without the parameter allocates with `operator new`, visibly in its signature; a plain function that drops the context does not compile |
+| Forgetting the allocator | compiles; the frame silently comes from the default resource (P4506R0 §5) | does not compile: neither a task coroutine without the parameter nor a plain function that drops the context |
 | Creating a task outside the launcher (`auto t = f(s);` first) | compiles; wrong allocator, silently | the argument is still required |
 | Seeing a stop | the awaited I/O completes with `error::canceled`; the body checks `ec` and returns, at every level | `co_await stop_if_requested` or a stoppable leaf; the chain unwinds by itself |
 | Handling a stop | `if (ec == cond::canceled) ...` | `co_await stopped_as_optional(...)` (later a `stopped { }` block) |

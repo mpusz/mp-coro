@@ -27,6 +27,9 @@
 #include <iostream>
 #include <thread>
 
+using mp_coro::current_coroutine_context;
+using mp_coro::frame_context;
+
 template<mp_coro::specialization_of<std::chrono::duration> D>
 struct sleep_for {
   D duration;
@@ -39,7 +42,7 @@ struct sleep_for {
   static void await_resume() noexcept {}
 };
 
-mp_coro::task<> sleepy()
+mp_coro::task<> sleepy(frame_context = current_coroutine_context())
 {
   using namespace std::chrono_literals;
   std::cout << "sleepy(): about to sleep\n";
@@ -50,7 +53,7 @@ mp_coro::task<> sleepy()
 int main()
 {
   try {
-    mp_coro::sync_await(sleepy()).value();
+    mp_coro::sync_await(sleepy(frame_context{})).value();
   } catch (const std::exception& ex) {
     std::cout << "Unhandled exception: " << ex.what() << '\n';
   }

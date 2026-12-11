@@ -30,18 +30,16 @@
 #include <iostream>
 #include <memory_resource>
 
-mp_coro::task<int> answer() { co_return 42; }
-
 // the caller context passed explicitly: compiles with or without the language rules
-mp_coro::task<int> answer_from(mp_coro::frame_context) { co_return 42; }
+mp_coro::task<int> answer(mp_coro::frame_context) { co_return 42; }
 
 int main()
 {
-  const int a = mp_coro::sync_await(answer()).value();
-  const int b = mp_coro::sync_await(answer_from(mp_coro::frame_context{std::pmr::new_delete_resource()})).value();
+  const int a = mp_coro::sync_await(answer(mp_coro::frame_context{})).value();
+  const int b = mp_coro::sync_await(answer(mp_coro::frame_context{std::pmr::new_delete_resource()})).value();
   int c = 42;
 #ifdef MP_CORO_TEST_STDEXEC
-  c = std::get<0>(stdexec::sync_wait(mp_coro::experimental::as_sender(answer())).value());
+  c = std::get<0>(stdexec::sync_wait(mp_coro::experimental::as_sender(answer(mp_coro::frame_context{}))).value());
 #endif
   std::cout << "mp-coro: " << a << ' ' << b << ' ' << c << '\n';
   return a == 42 && b == 42 && c == 42 ? 0 : 1;

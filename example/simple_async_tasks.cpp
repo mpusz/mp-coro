@@ -26,7 +26,10 @@
 #include <iostream>
 #include <thread>
 
-mp_coro::task<int> async_foo()
+using mp_coro::current_coroutine_context;
+using mp_coro::frame_context;
+
+mp_coro::task<int> async_foo(frame_context = current_coroutine_context())
 {
   struct awaitable {
     int result;
@@ -55,7 +58,7 @@ mp_coro::task<int> async_foo()
   co_return co_await awaitable{};
 }
 
-mp_coro::task<long> bar()
+mp_coro::task<long> bar(frame_context = current_coroutine_context())
 {
   const auto task = async_foo();
   const long i = co_await task;
@@ -65,7 +68,7 @@ mp_coro::task<long> bar()
 int main()
 {
   try {
-    std::cout << sync_await(bar()).value() << "\n";
+    std::cout << sync_await(bar(frame_context{})).value() << "\n";
   } catch (const std::exception& ex) {
     std::cout << "Unhandled exception caught: " << ex.what() << "\n";
   }

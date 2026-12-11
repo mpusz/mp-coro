@@ -29,6 +29,7 @@
 #include <mp-coro/trace.h>
 #include <mp-coro/type_traits.h>
 #include <coroutine>
+#include <memory>
 #include <utility>
 
 namespace mp_coro::detail {
@@ -63,9 +64,8 @@ public:
         {
           TRACE_FUNC();
           auto& p = this_coro.promise();
-          // a group (`when_all`) stops the others when one of them stopped or failed
-          if constexpr (requires { p.sync->request_stop(); })
-            if (p.stopped() || p.has_exception()) p.sync->request_stop();
+          // a group (`when_all`, `when_any`) may ask the others to stop
+          if constexpr (requires { p.sync->on_completion(p); }) p.sync->on_completion(p);
           p.sync->notify_awaitable_completed();
         }
       };
@@ -91,6 +91,8 @@ public:
   /// The awaited operation completed as stopped: there is no result.
   [[nodiscard]] bool stopped() const noexcept { return handle_->promise().stopped(); }
   [[nodiscard]] bool failed() const noexcept { return handle_->promise().has_exception(); }
+  /// Identifies this operation to its group (the address of its promise).
+  [[nodiscard]] const void* id() const noexcept { return std::addressof(handle_->promise()); }
 
   [[nodiscard]] decltype(auto) get() const&
   {

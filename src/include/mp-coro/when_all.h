@@ -53,9 +53,13 @@ public:
 
   void set_stop_source(inplace_stop_source& source) noexcept { stop_source_ = &source; }
 
-  // One of the operations stopped or failed: the others are asked to stop. The caller has not arrived yet, so
-  // the continuation is not resumed from inside `request_stop()`.
-  void request_stop() noexcept { stop_source_->request_stop(); }
+  // An operation completed. If it stopped or failed, the others are asked to stop. It has not arrived yet, so the
+  // continuation is not resumed from inside `request_stop()`.
+  template<typename Promise>
+  void on_completion(Promise& p) noexcept
+  {
+    if (p.stopped() || p.has_exception()) request_stop();
+  }
 
   // A stop requested by the awaiting coroutine. A stop callback may complete an operation on this thread, inside
   // `request_stop()`; the last one would then resume the continuation, which destroys the stop source while
@@ -89,6 +93,18 @@ public:
   // True if the continuation is already assigned which means that someone already awaited for
   // the awaitable completion.
   [[nodiscard]] bool is_ready() const { return static_cast<bool>(continuation_); }
+
+  // The result of the group, as in `std::execution::when_all`: the first exception if any operation failed,
+  // otherwise stopped if any stopped, otherwise all the values.
+  template<typename T>
+  [[nodiscard]] bool group_stopped(T& tasks, inplace_stop_token) const;
+  template<typename T>
+  void rethrow(T& tasks) const;
+  template<typename T>
+  decltype(auto) results(T&& tasks) const;
+
+protected:
+  void request_stop() noexcept { stop_source_->request_stop(); }
 };
 
 template<typename T>
@@ -100,8 +116,8 @@ constexpr std::size_t tasks_size(const T& container)
     return std::tuple_size_v<T>;
 }
 
-template<typename T>
-decltype(auto) start_all_tasks(T& container, when_all_sync& sync, inplace_stop_token token)
+template<typename T, typename Sync>
+decltype(auto) start_all_tasks(T& container, Sync& sync, inplace_stop_token token)
 {
   if constexpr (std::ranges::range<T>)
     for (auto& t : container) t.start(sync, token);
@@ -162,10 +178,29 @@ decltype(auto) make_all_results(T&& container)
   }
 }
 
+template<typename T>
+bool when_all_sync::group_stopped(T& tasks, inplace_stop_token) const
+{
+  return any_task(tasks, [](auto& t) { return t.stopped(); }) && !any_task(tasks, [](auto& t) { return t.failed(); });
+}
+
+template<typename T>
+void when_all_sync::rethrow(T& tasks) const
+{
+  rethrow_first_exception(tasks);
+}
+
+template<typename T>
+decltype(auto) when_all_sync::results(T&& tasks) const
+{
+  return make_all_results(std::forward<T>(tasks));
+}
+
+// The awaitable of a group of operations started together (`when_all`, `when_any`); `Sync` decides the result.
 // `MayStop`: one of the operations may complete as stopped, so the group may too.
-template<typename T, bool MayStop>
-struct when_all_awaitable {
-  explicit when_all_awaitable(T&& tasks) : tasks_(std::move(tasks)) {}
+template<typename T, bool MayStop, typename Sync = when_all_sync>
+struct group_awaitable {
+  explicit group_awaitable(T&& tasks) : tasks_(std::move(tasks)) {}
 
   decltype(auto) operator co_await() &
   {
@@ -174,7 +209,7 @@ struct when_all_awaitable {
       {
         TRACE_FUNC();
         this->check_completion();
-        return make_all_results(this->awaitable.tasks_);
+        return this->awaitable.sync_.results(this->awaitable.tasks_);
       }
     };
     return awaiter{{*this}};
@@ -187,7 +222,7 @@ struct when_all_awaitable {
       {
         TRACE_FUNC();
         this->check_completion();
-        return make_all_results(std::move(this->awaitable.tasks_));
+        return this->awaitable.sync_.results(std::move(this->awaitable.tasks_));
       }
     };
     return awaiter{{*this}};
@@ -199,11 +234,11 @@ struct when_all_awaitable {
 private:
   struct awaiter_base {
     struct forward_stop {
-      when_all_sync* sync;
+      Sync* sync;
       void operator()() const noexcept { sync->forward_stop(); }
     };
 
-    when_all_awaitable& awaitable;
+    group_awaitable& awaitable;
     // in the awaiting frame, for as long as the operations run
     inplace_stop_source stop_source{};
     std::optional<inplace_stop_callback<forward_stop>> on_stop{};
@@ -222,22 +257,21 @@ private:
       return awaitable.sync_.set_continuation(handle);
     }
 
-    // One of the operations completed as stopped, and none failed.
     [[nodiscard]] bool group_stopped() const noexcept
     {
       if constexpr (MayStop)
-        return any_task(awaitable.tasks_, [](auto& t) { return t.stopped(); }) &&
-               !any_task(awaitable.tasks_, [](auto& t) { return t.failed(); });
+        return awaitable.sync_.group_stopped(awaitable.tasks_, awaitable.stop_token_);
       else
         return false;
     }
 
+    // the compiler asks `await_stopped()` first, so a stopped group does not report an exception
     void check_completion()
     {
-      rethrow_first_exception(awaitable.tasks_);
 #if !MP_CORO_LANG_AWAIT_STOPPED
       if (group_stopped()) throw operation_stopped{};  // WORKAROUND(no compiler support)
 #endif
+      awaitable.sync_.rethrow(awaitable.tasks_);
     }
   };
 
@@ -248,7 +282,7 @@ private:
   using signal_base = std::conditional_t<MayStop, stopping_awaiter_base, awaiter_base>;
 
   T tasks_;
-  when_all_sync sync_{tasks_size(tasks_)};
+  Sync sync_{tasks_size(tasks_)};
   inplace_stop_token stop_token_{};
 };
 
@@ -260,7 +294,7 @@ awaitable auto when_all(Awaitables&&... awaitables)
   TRACE_FUNC();
   auto tasks =
     std::make_tuple(detail::make_synchronized_task<detail::when_all_sync>(std::forward<Awaitables>(awaitables))...);
-  return detail::when_all_awaitable<decltype(tasks), (... || may_stop<Awaitables>)>(std::move(tasks));
+  return detail::group_awaitable<decltype(tasks), (... || may_stop<Awaitables>)>(std::move(tasks));
 }
 
 template<std::ranges::range R>
@@ -276,7 +310,7 @@ awaitable auto when_all(R&& awaitables)
   tasks.reserve(size(awaitables));
   for (auto&& awaitable : awaitables)
     tasks.emplace_back(detail::make_synchronized_task<detail::when_all_sync>(static_cast<element>(awaitable)));
-  return detail::when_all_awaitable<decltype(tasks), may_stop<std::ranges::range_value_t<R>>>(std::move(tasks));
+  return detail::group_awaitable<decltype(tasks), may_stop<std::ranges::range_value_t<R>>>(std::move(tasks));
 }
 
 }  // namespace mp_coro

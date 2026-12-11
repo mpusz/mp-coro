@@ -157,7 +157,7 @@ namespace detail {
 // is moved into the coroutine frame: a reference parameter to a temporary would dangle as soon as
 // the full-expression that created the lazy task ends
 template<typename A>
-task<remove_rvalue_reference_t<await_result_t<A>>> make_task_impl(A awaitable)
+task<remove_rvalue_reference_t<await_result_t<A>>> make_task_impl(A awaitable, frame_context)
 {
   TRACE_FUNC();
   co_return co_await std::forward<A>(awaitable);
@@ -165,11 +165,17 @@ task<remove_rvalue_reference_t<await_result_t<A>>> make_task_impl(A awaitable)
 
 }  // namespace detail
 
+#if MP_CORO_LANG_COROUTINE_CONTEXT
 template<awaitable A>
-task<remove_rvalue_reference_t<await_result_t<A>>> make_task(A&& awaitable)
+task<remove_rvalue_reference_t<await_result_t<A>>> make_task(A&& awaitable,
+                                                             frame_context ctx = current_coroutine_context())
+#else
+template<awaitable A>
+task<remove_rvalue_reference_t<await_result_t<A>>> make_task(A&& awaitable, frame_context ctx)
+#endif
 {
   TRACE_FUNC();
-  return detail::make_task_impl<A>(std::forward<A>(awaitable));
+  return detail::make_task_impl<A>(std::forward<A>(awaitable), ctx);
 }
 
 }  // namespace mp_coro

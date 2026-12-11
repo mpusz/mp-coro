@@ -24,13 +24,16 @@
 #include <mp-coro/task.h>
 #include <iostream>
 
-mp_coro::task<int> foo()
+using mp_coro::current_coroutine_context;
+using mp_coro::frame_context;
+
+mp_coro::task<int> foo(frame_context = current_coroutine_context())
 {
   std::cout << "foo(): about to return\n";
   co_return 42;
 }
 
-mp_coro::task<int> bar()
+mp_coro::task<int> bar(frame_context = current_coroutine_context())
 {
   auto result = foo();
   std::cout << "bar(): about to co_await\n";
@@ -42,21 +45,21 @@ mp_coro::task<int> bar()
 
 int val = 123;
 
-mp_coro::task<int&> ref() { co_return val; }
+mp_coro::task<int&> ref(frame_context = current_coroutine_context()) { co_return val; }
 
-mp_coro::task<> baz()
+mp_coro::task<> baz(frame_context = current_coroutine_context())
 {
   std::cout << co_await foo() << '\n';
   std::cout << co_await ref() << '\n';
 }
 
-mp_coro::task<> empty()
+mp_coro::task<> empty(frame_context = current_coroutine_context())
 {
   std::cout << "empty\n";
   co_return;
 }
 
-mp_coro::task<> multiple_await()
+mp_coro::task<> multiple_await(frame_context = current_coroutine_context())
 {
   auto task = foo();
   std::cout << "Result #1: " << co_await task << '\n';
@@ -67,12 +70,12 @@ mp_coro::task<> multiple_await()
 int main()
 {
   try {
-    auto task = bar();
+    auto task = bar(frame_context{});
     std::cout << "i = " << sync_await(task).value() << '\n';
-    sync_await(baz()).value();
-    sync_await(empty()).value();
-    std::cout << sync_await(ref()).value() << '\n';
-    sync_await(multiple_await()).value();
+    sync_await(baz(frame_context{})).value();
+    sync_await(empty(frame_context{})).value();
+    std::cout << sync_await(ref(frame_context{})).value() << '\n';
+    sync_await(multiple_await(frame_context{})).value();
   } catch (const std::exception& ex) {
     std::cout << "Unhandled exception: " << ex.what() << '\n';
   }

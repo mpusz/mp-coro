@@ -28,3 +28,8 @@ if(TARGET STDEXEC::stdexec)
 else()
     add_bench(cancel_bench mp-coro::mp-coro)
 endif()
+
+# the library's `when_all` and `when_any` against std::execution's, natively and through `as_sender`
+if(TARGET STDEXEC::stdexec)
+    add_bench(group_bench mp-coro::mp-coro STDEXEC::stdexec)
+endif()

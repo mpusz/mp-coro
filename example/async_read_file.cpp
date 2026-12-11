@@ -29,6 +29,9 @@
 #include <syncstream>
 #include <thread>
 
+using mp_coro::current_coroutine_context;
+using mp_coro::frame_context;
+
 struct tid_t {
   friend std::ostream& operator<<(std::ostream& os, [[maybe_unused]] tid_t)
   {
@@ -39,7 +42,8 @@ inline constexpr tid_t tid;
 
 std::jthread worker;
 
-mp_coro::task<std::string::size_type> async_read_file(const std::filesystem::path& path)
+mp_coro::task<std::string::size_type> async_read_file(const std::filesystem::path& path,
+                                                      frame_context = current_coroutine_context())
 {
   struct awaitable {
     awaitable(const std::filesystem::path& path) : path_(path) {}
@@ -72,11 +76,11 @@ mp_coro::task<std::string::size_type> async_read_file(const std::filesystem::pat
 
 void f1(const std::filesystem::path& path)
 {
-  auto t = async_read_file(path);
+  auto t = async_read_file(path, frame_context{});
   std::osyncstream(std::cout) << "Result: " << sync_await(t).value() << '\n';
 }
 
-mp_coro::task<> f2(const std::filesystem::path& path)
+mp_coro::task<> f2(const std::filesystem::path& path, frame_context = current_coroutine_context())
 {
   auto t = async_read_file(path);
   std::osyncstream(std::cout) << "Result: " << co_await t << '\n';
@@ -87,7 +91,7 @@ int main()
   try {
     auto path = "/etc/passwd";
     f1(path);
-    sync_await(f2(path)).value();
+    sync_await(f2(path, frame_context{})).value();
   } catch (const std::exception& ex) {
     std::osyncstream(std::cout) << "Unhandled exception: " << ex.what() << '\n';
   }

@@ -160,18 +160,19 @@ int run_stopped(int d)
 
 constexpr const char* stopped_mode = MP_CORO_LANG_AWAIT_STOPPED ? "language" : "emulated";
 
-[[gnu::noinline]] mp_coro::task<int> target_chain(int d)
+[[gnu::noinline]] mp_coro::task<int> target_chain(int d, mp_coro::frame_context ctx)
 {
   if (d == 0) {
     co_await mp_coro::stop_if_requested;
     co_return 1;
   }
-  co_return 1 + co_await target_chain(d - 1);
+  co_return 1 + co_await target_chain(d - 1, ctx);
 }
 
 int run_target(int d)
 {
-  const auto r = bench::run_inline(target_chain(d), cancel ? stopped_source.get_token() : live_source.get_token());
+  const auto r = bench::run_inline(target_chain(d, mp_coro::frame_context{}),
+                                   cancel ? stopped_source.get_token() : live_source.get_token());
   return r ? *r : -1;
 }
 

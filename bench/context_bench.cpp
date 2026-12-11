@@ -71,16 +71,16 @@ using variant_a::frame_context;
 
 // ---- the chains: identical bodies, different creation-time channels ----
 
-// mp_coro::task without a context parameter: its frames come from `operator new`
-[[gnu::noinline]] mp_coro::task<int> plain_chain(int d)
+// mp_coro::task with an empty context: its frames come from `operator new`
+[[gnu::noinline]] mp_coro::task<int> plain_chain(int d, mp_coro::frame_context)
 {
   if (d == 0) co_return 1;
-  co_return 1 + co_await plain_chain(d - 1);
+  co_return 1 + co_await plain_chain(d - 1, mp_coro::frame_context{});
 }
 
 // mp_coro::task with the caller context
 #if MP_CORO_LANG_COROUTINE_CONTEXT
-[[gnu::noinline]] mp_coro::task<int> target_chain(int d, mp_coro::frame_context = __builtin_current_coroutine_context())
+[[gnu::noinline]] mp_coro::task<int> target_chain(int d, mp_coro::frame_context = mp_coro::current_coroutine_context())
 {
   if (d == 0) co_return 1;
   co_return 1 + co_await target_chain(d - 1);
@@ -138,13 +138,13 @@ using ctx_task = variant_a::task<int>;
 struct cancelled {};
 bool cancel_flag = false;
 
-[[gnu::noinline]] mp_coro::task<int> throwing_chain(int d)
+[[gnu::noinline]] mp_coro::task<int> throwing_chain(int d, mp_coro::frame_context ctx)
 {
   if (d == 0) {
     if (cancel_flag) throw cancelled{};
     co_return 1;
   }
-  co_return 1 + co_await throwing_chain(d - 1);
+  co_return 1 + co_await throwing_chain(d - 1, ctx);
 }
 
 [[gnu::noinline]] new_task stoppable_chain(int d)
@@ -163,28 +163,28 @@ bool cancel_flag = false;
   co_return 1 + co_await checkpoint_every_frame(d - 1);
 }
 
-[[gnu::noinline]] mp_coro::task<int> target_stoppable_chain(int d)
+[[gnu::noinline]] mp_coro::task<int> target_stoppable_chain(int d, mp_coro::frame_context ctx)
 {
   if (d == 0) {
     co_await mp_coro::stop_if_requested;
     co_return 1;
   }
-  co_return 1 + co_await target_stoppable_chain(d - 1);
+  co_return 1 + co_await target_stoppable_chain(d - 1, ctx);
 }
 
-[[gnu::noinline]] mp_coro::task<int> target_checkpoint_every_frame(int d)
+[[gnu::noinline]] mp_coro::task<int> target_checkpoint_every_frame(int d, mp_coro::frame_context ctx)
 {
   co_await mp_coro::stop_if_requested;
   if (d == 0) co_return 1;
-  co_return 1 + co_await target_checkpoint_every_frame(d - 1);
+  co_return 1 + co_await target_checkpoint_every_frame(d - 1, ctx);
 }
 
 // ---- the root that catches the exception ----
 
-[[gnu::noinline]] mp_coro::task<int> throwing_root(int d)
+[[gnu::noinline]] mp_coro::task<int> throwing_root(int d, mp_coro::frame_context ctx)
 {
   try {
-    co_return co_await throwing_chain(d);
+    co_return co_await throwing_chain(d, ctx);
   } catch (const cancelled&) {
     co_return -1;
   }
@@ -253,14 +253,14 @@ int main()
   std::puts("A. creation-time context: ns per coroutine call (global-heap allocations per chain)");
   std::puts("   default new = glibc malloc; the three channels all allocate from the same bump arena");
   std::printf(
-    "depth | mp_coro::task, no context | mp_coro::task, caller context (%s) | variant A (rejected): default new | "
+    "depth | mp_coro::task, empty context | mp_coro::task, caller context (%s) | variant A (rejected): default new | "
     "allocator_arg | thread_local | caller context | caller context, passed on (as generated)\n",
     context_mode);
   for (const int d : depths) {
     const int calls = d + 1;  // coroutines per chain
     const int runs = std::max(2000, 2'000'000 / calls);
 
-    auto plain = [&] { sink += *bench::run_inline(plain_chain(d)); };
+    auto plain = [&] { sink += *bench::run_inline(plain_chain(d, mp_coro::frame_context{})); };
     auto target = [&] {
       sink += *bench::run_inline(target_chain(d, mp_coro::frame_context{pool}));
       arena.reset();
@@ -312,12 +312,14 @@ int main()
   cancel_flag = true;
   for (const int d : depths) {
     const int runs = std::max(1000, 200'000 / (d + 1));
-    CHECK_EQ(*bench::run_inline(throwing_root(d)), -1);
-    CHECK_EQ(bench::run_inline(target_stoppable_chain(d), stopped_token).has_value(), false);
+    CHECK_EQ(*bench::run_inline(throwing_root(d, mp_coro::frame_context{})), -1);
+    CHECK_EQ(bench::run_inline(target_stoppable_chain(d, mp_coro::frame_context{}), stopped_token).has_value(), false);
     CHECK_EQ(stoppable_chain(d).run_inline(stopped_token).has_value(), false);
-    const double e = best_ns_per_run(runs, [&] { sink += *bench::run_inline(throwing_root(d)); });
-    const double t =
-      best_ns_per_run(runs, [&] { sink += bench::run_inline(target_stoppable_chain(d), stopped_token) ? 1 : 0; });
+    const double e =
+      best_ns_per_run(runs, [&] { sink += *bench::run_inline(throwing_root(d, mp_coro::frame_context{})); });
+    const double t = best_ns_per_run(runs, [&] {
+      sink += bench::run_inline(target_stoppable_chain(d, mp_coro::frame_context{}), stopped_token) ? 1 : 0;
+    });
     const double s = best_ns_per_run(runs, [&] { sink += stoppable_chain(d).run_inline(stopped_token) ? 1 : 0; });
     std::printf("%5d | %14.1f ns | %24.1f ns | %19.1f ns | %5.1fx\n", d, e, t, s, e / t);
   }
@@ -333,10 +335,13 @@ int main()
   for (const int d : depths) {
     const int calls = d + 1;
     const int runs = std::max(2000, 2'000'000 / calls);
-    const double ta = best_ns_per_run(runs, [&] { sink += *bench::run_inline(plain_chain(d)); });
-    const double tb = best_ns_per_run(runs, [&] { sink += *bench::run_inline(target_checkpoint_every_frame(d)); });
-    const double tc =
-      best_ns_per_run(runs, [&] { sink += *bench::run_inline(target_checkpoint_every_frame(d), live_token); });
+    const double ta =
+      best_ns_per_run(runs, [&] { sink += *bench::run_inline(plain_chain(d, mp_coro::frame_context{})); });
+    const double tb = best_ns_per_run(
+      runs, [&] { sink += *bench::run_inline(target_checkpoint_every_frame(d, mp_coro::frame_context{})); });
+    const double tc = best_ns_per_run(runs, [&] {
+      sink += *bench::run_inline(target_checkpoint_every_frame(d, mp_coro::frame_context{}), live_token);
+    });
     const double a = best_ns_per_run(runs, [&] { sink += *new_chain(d).run_inline(); });
     const double b = best_ns_per_run(runs, [&] { sink += *checkpoint_every_frame(d).run_inline(); });
     const double c = best_ns_per_run(runs, [&] { sink += *checkpoint_every_frame(d).run_inline(live_token); });
@@ -347,7 +352,7 @@ int main()
   std::puts("\nE. frame size of one link of each chain (bytes, as allocated; each includes an 8-byte resource footer)");
   {
     {
-      auto t = plain_chain(0);
+      auto t = plain_chain(0, mp_coro::frame_context{});
     }
     const std::size_t plain_size = last_global_allocation;
     {
@@ -377,7 +382,7 @@ int main()
     const std::size_t direct_size = arena.last_allocation;
     arena.reset();
     std::printf(
-      "mp_coro::task, no context | mp_coro::task, caller context (%s) | variant A (rejected): default new | "
+      "mp_coro::task, empty context | mp_coro::task, caller context (%s) | variant A (rejected): default new | "
       "allocator_arg | "
       "thread_local | caller context | passed on\n",
       context_mode);
