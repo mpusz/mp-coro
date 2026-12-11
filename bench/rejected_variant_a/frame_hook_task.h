@@ -57,7 +57,7 @@ template<typename T, typename AllocPolicy>
 class stopped_as_optional_awaiter;
 
 /// The environment of a task's promise (`promise.get_env()`): its await-time context. Other libraries answer their
-/// queries with an `env_query(tag, env)` function found by argument-dependent lookup (see stdexec_interop.h).
+/// queries with an `env_query(tag, env)` function found by argument-dependent lookup (none in this repository yet).
 class promise_env {
   inplace_stop_token token_;
 public:
@@ -112,7 +112,7 @@ public:
 
     // --- await_transform: pass everything through, answer the context queries without suspending ---
     // Another library adapts its awaitables (e.g. senders) with an `await_transform_hook(a, promise)` function
-    // found by argument-dependent lookup (see stdexec_interop.h).
+    // found by argument-dependent lookup (`mp-coro/experimental/stdexec.h` has the one for senders).
     template<typename A>
     decltype(auto) await_transform(A&& a)
     {
