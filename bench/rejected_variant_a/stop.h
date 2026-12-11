@@ -22,7 +22,9 @@
 
 #pragma once
 
-// EXPERIMENT: await-time context and cancellation as a third way for a coroutine to complete.
+// REJECTED DESIGN (variant A), for the benchmarks only; see frame_hook_task.h.
+//
+// Await-time context and cancellation as a third way for a coroutine to complete.
 //
 // Proposed language rules (emulated here in the library; see docs/coroutine-context.md):
 //
@@ -41,7 +43,7 @@
 //   3. Handling a stop in the body. A `stopped { ... }` handler (placeholder syntax, as in D4482R0) can only be
 //      emulated by an adaptor around the awaited operation: `co_await stopped_as_optional(child())`.
 
-#include <mp-coro/experimental/inplace_stop_token.h>
+#include <mp-coro/inplace_stop_token.h>
 #include <atomic>
 #include <concepts>
 #include <coroutine>
@@ -49,7 +51,7 @@
 #include <optional>
 #include <type_traits>
 
-namespace mp_coro::experimental {
+namespace mp_coro::rejected_variant_a {
 
 /// Thrown into a *legacy* coroutine (one whose promise has no `unhandled_stopped()`) that awaited a child which
 /// completed as stopped. This is the bridge to today's coroutines: the stop becomes an exception at the boundary.
@@ -183,4 +185,4 @@ public:
   static constexpr void await_resume() noexcept {}
 };
 
-}  // namespace mp_coro::experimental
+}  // namespace mp_coro::rejected_variant_a

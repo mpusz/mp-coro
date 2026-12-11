@@ -23,7 +23,7 @@
 // Checks of the in-library `inplace_stop_source`/`inplace_stop_token`/`inplace_stop_callback`
 // (or of the standard ones, when the standard library provides them). Run it under ASan and TSan too.
 
-#include <mp-coro/experimental/inplace_stop_token.h>
+#include <mp-coro/inplace_stop_token.h>
 #include <atomic>
 #include <chrono>
 #include <cstdio>
@@ -34,7 +34,7 @@
 #include <type_traits>
 #include <vector>
 
-namespace ex = mp_coro::experimental;
+namespace ex = mp_coro;
 
 #define CHECK(...)                                                                         \
   do {                                                                                     \

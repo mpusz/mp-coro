@@ -22,7 +22,9 @@
 
 #pragma once
 
-// EXPERIMENT: creation-time context for coroutine frames.
+// REJECTED DESIGN (variant A), for the benchmarks only; see frame_hook_task.h.
+//
+// Creation-time context for coroutine frames.
 //
 // The frame allocator is the only piece of context that must be known when a coroutine is *created*
 // (`promise_type::operator new` runs inside the call `f(args)`, before anybody awaits the result).
@@ -54,7 +56,7 @@
 #include <new>
 #include <type_traits>
 
-namespace mp_coro::experimental {
+namespace mp_coro::rejected_variant_a {
 
 /// What a coroutine hands to the coroutines it creates. In this experiment: only the frame allocator.
 struct frame_context {
@@ -239,4 +241,4 @@ struct caller_context_policy {
   static constexpr void restore_after_child(frame_context) noexcept {}
 };
 
-}  // namespace mp_coro::experimental
+}  // namespace mp_coro::rejected_variant_a

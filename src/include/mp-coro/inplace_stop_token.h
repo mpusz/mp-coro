@@ -36,13 +36,13 @@
 
 #include <stop_token>
 
-namespace mp_coro::experimental {
+namespace mp_coro {
 
 using std::inplace_stop_callback;
 using std::inplace_stop_source;
 using std::inplace_stop_token;
 
-}  // namespace mp_coro::experimental
+}  // namespace mp_coro
 
 #else
 
@@ -53,7 +53,7 @@ using std::inplace_stop_token;
 #include <thread>
 #include <utility>
 
-namespace mp_coro::experimental {
+namespace mp_coro {
 
 class inplace_stop_source;
 class inplace_stop_token;
@@ -270,6 +270,6 @@ public:
 template<typename CallbackFn>
 inplace_stop_callback(inplace_stop_token, CallbackFn) -> inplace_stop_callback<CallbackFn>;
 
-}  // namespace mp_coro::experimental
+}  // namespace mp_coro
 
 #endif

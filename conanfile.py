@@ -42,7 +42,7 @@ class MPCoroConan(ConanFile):
     settings = "os", "arch", "compiler", "build_type"
     options = {
         # stdexec (std::execution reference implementation) for the experimental sender interoperation
-        # (`mp-coro/experimental/stdexec_interop.h`); the rest of the library does not need it
+        # (`mp-coro/experimental/stdexec.h`); the rest of the library does not need it
         "with_stdexec": [True, False],
     }
     default_options = {"with_stdexec": False}

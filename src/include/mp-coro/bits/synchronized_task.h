@@ -25,6 +25,7 @@
 #include <mp-coro/bits/noncopyable.h>
 #include <mp-coro/bits/task_promise_storage.h>
 #include <mp-coro/coro_handle.h>
+#include <mp-coro/stop.h>
 #include <mp-coro/trace.h>
 #include <mp-coro/type_traits.h>
 #include <coroutine>
@@ -38,8 +39,16 @@ class [[nodiscard]] synchronized_task {
 public:
   using value_type = T;
 
-  struct promise_type : private detail::noncopyable, task_promise_storage<T> {
+  struct promise_type : private detail::noncopyable, task_promise_storage<T>, stop_promise {
     Sync* sync = nullptr;
+
+#if !MP_CORO_LANG_AWAIT_STOPPED
+    // WORKAROUND(no compiler support): the body was left by `stop_unwind`: complete as stopped, store nothing
+    void unhandled_exception() noexcept
+    {
+      if (!this->unwound_by_stop()) task_promise_storage<T>::unhandled_exception();
+    }
+#endif
 
     static std::suspend_always initial_suspend() noexcept
     {
@@ -53,7 +62,11 @@ public:
         void await_suspend(std::coroutine_handle<promise_type> this_coro) noexcept
         {
           TRACE_FUNC();
-          this_coro.promise().sync->notify_awaitable_completed();
+          auto& p = this_coro.promise();
+          // a group (`when_all`) stops the others when one of them stopped or failed
+          if constexpr (requires { p.sync->request_stop(); })
+            if (p.stopped() || p.has_exception()) p.sync->request_stop();
+          p.sync->notify_awaitable_completed();
         }
       };
       TRACE_FUNC();
@@ -68,11 +81,16 @@ public:
   };
 
   // custom functions
-  void start(Sync& s)
+  void start(Sync& s, inplace_stop_token token = {})
   {
     handle_->promise().sync = &s;
+    handle_->promise().set_stop_token(token);
     handle_->resume();
   }
+
+  /// The awaited operation completed as stopped: there is no result.
+  [[nodiscard]] bool stopped() const noexcept { return handle_->promise().stopped(); }
+  [[nodiscard]] bool failed() const noexcept { return handle_->promise().has_exception(); }
 
   [[nodiscard]] decltype(auto) get() const&
   {

@@ -65,9 +65,9 @@ void test(mp_coro::task<T> t)
 {
   try {
     if constexpr (std::is_void_v<T>)
-      sync_await(t);
+      sync_await(t).value();
     else
-      std::cout << "Result: " << sync_await(t) << '\n';
+      std::cout << "Result: " << sync_await(t).value() << '\n';
   } catch (const std::exception& ex) {
     std::cout << "Exception caught: " << ex.what() << "\n";
   }

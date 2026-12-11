@@ -22,16 +22,17 @@
 
 #pragma once
 
-// EXPERIMENT: `resumed::task` (stopped signalled on the awaiter, see resumed_stop.h) and std::execution (stdexec).
+// EXPERIMENT: `mp_coro::task` and std::execution (stdexec), both directions.
 //
-//   - A sender awaited in a `resumed::task`: its `set_stopped()` sets a flag in the awaiter and resumes the
-//     coroutine with an ordinary `resume()`; `await_stopped()` then unwinds it. No `unhandled_stopped()` and no
-//     `as_awaitable`: stdexec's own sender-awaitable needs a promise hook that never resumes the coroutine.
-//   - A `resumed::task` as a sender: all three completions arrive through the task's `final_suspend`, so the
-//     operation has one completion path.
+//   - A sender awaited in a task: every completion resumes the coroutine with an ordinary `resume()`; `set_stopped()`
+//     is recorded in the awaiter and reported by its `await_stopped()`, so the coroutine completes as stopped like
+//     from any other stop. This is not `std::execution::as_awaitable`, which needs a promise with
+//     `unhandled_stopped()` and never resumes the coroutine. The task's environment answers `get_stop_token`.
+//   - A task as a sender (`as_sender`): it completes with the value, `set_error(std::exception_ptr)` or
+//     `set_stopped()`; a stop requested by the receiver's environment reaches the task through its stop token.
 
-#include <mp-coro/experimental/resumed_stop.h>
-#include <mp-coro/experimental/stdexec_interop.h>
+#include <mp-coro/stop.h>
+#include <mp-coro/task.h>
 #include <stdexec/execution.hpp>
 #include <atomic>
 #include <coroutine>
@@ -43,7 +44,11 @@
 #include <utility>
 #include <variant>
 
-namespace mp_coro::experimental::resumed {
+namespace mp_coro::experimental {
+
+/// A sender that declares itself one (as opposed to an awaitable that stdexec also treats as a sender).
+template<typename S>
+concept explicit_sender = stdexec::sender<S> && requires { typename std::remove_cvref_t<S>::sender_concept; };
 
 namespace detail {
 
@@ -65,18 +70,26 @@ struct single_value<std::variant<std::tuple<T>>> {
   using type = T;
 };
 
-/// The environment a `resumed::task` gives to the senders it awaits. The task has no scheduler of its own, so it
-/// reports the inline scheduler (`std::execution::task` requires one to be awaited).
+/// The environment a task gives to the senders it awaits. The task has no scheduler of its own, so it reports the
+/// inline scheduler (`std::execution::task` requires one to be awaited).
 struct awaiting_env {
   inplace_stop_token token;
   [[nodiscard]] inplace_stop_token query(stdexec::get_stop_token_t) const noexcept { return token; }
   [[nodiscard]] stdexec::inline_scheduler query(stdexec::get_start_scheduler_t) const noexcept { return {}; }
 };
 
+template<typename T>
+struct set_value_signature {
+  using type = stdexec::set_value_t(T);
+};
+template<>
+struct set_value_signature<void> {
+  using type = stdexec::set_value_t();
+};
+
 }  // namespace detail
 
-/// Awaits a sender in a `resumed::task`. Every completion resumes the coroutine; stopped is reported by
-/// `await_stopped()`.
+/// Awaits a sender in a task. Every completion resumes the coroutine; stopped is reported by `await_stopped()`.
 template<typename S>
 class [[nodiscard]] sender_awaiter {
   using value_type = typename detail::single_value<
@@ -116,7 +129,9 @@ class [[nodiscard]] sender_awaiter {
   std::coroutine_handle<> handle_;
   inplace_stop_token token_{};
   bool stopped_ = false;
-  std::variant<std::monostate, nonvoid_t<value_type>, std::exception_ptr> result_;
+  std::variant<std::monostate, std::conditional_t<std::is_void_v<value_type>, std::monostate, value_type>,
+               std::exception_ptr>
+    result_;
   stdexec::connect_result_t<S, receiver> op_;
 
 public:
@@ -139,16 +154,70 @@ public:
   }
 };
 
-/// The hook `resumed::task`'s promise finds by argument-dependent lookup.
-template<experimental::explicit_sender S, stoppable_promise P>
-[[nodiscard]] sender_awaiter<S> await_transform_hook(S&& s, P&)
+// ---------------------------------------------------------------------------------------------------------------
+// A task as a sender.
+// ---------------------------------------------------------------------------------------------------------------
+
+namespace detail {
+
+template<typename T>
+struct root_result {
+  stopped_optional<T> value;  // empty: stopped (unless `error` is set)
+  std::exception_ptr error;
+};
+
+/// The coroutine that awaits the task on behalf of the receiver. From its final suspend it calls back into the
+/// operation state, which may destroy this frame.
+class [[nodiscard]] sender_root {
+public:
+  struct promise_type : mp_coro::detail::stop_promise {
+    void (*complete)(void*) noexcept = nullptr;
+    void* operation = nullptr;
+
+    sender_root get_return_object() noexcept
+    {
+      return sender_root{std::coroutine_handle<promise_type>::from_promise(*this)};
+    }
+    static std::suspend_always initial_suspend() noexcept { return {}; }
+    static auto final_suspend() noexcept
+    {
+      struct final_awaiter : std::suspend_always {
+        static void await_suspend(std::coroutine_handle<promise_type> h) noexcept
+        {
+          const auto& p = h.promise();
+          p.complete(p.operation);  // may destroy this frame: nothing touches it afterwards
+        }
+      };
+      return final_awaiter{};
+    }
+    static void return_void() noexcept {}
+    [[noreturn]] static void unhandled_exception() noexcept { std::terminate(); }  // the body catches everything
+  };
+
+  sender_root(sender_root&& other) noexcept : handle_(std::exchange(other.handle_, nullptr)) {}
+  sender_root& operator=(sender_root&&) = delete;
+  ~sender_root()
+  {
+    if (handle_) handle_.destroy();
+  }
+  [[nodiscard]] std::coroutine_handle<promise_type> handle() const noexcept { return handle_; }
+
+private:
+  std::coroutine_handle<promise_type> handle_;
+  explicit sender_root(std::coroutine_handle<promise_type> h) noexcept : handle_(h) {}
+};
+
+template<typename T>
+sender_root make_sender_root(task<T> t, root_result<T>& out)
 {
-  return sender_awaiter<S>(std::forward<S>(s));
+  try {
+    out.value = co_await stopped_as_optional(std::move(t));
+  } catch (...) {
+    out.error = std::current_exception();
+  }
 }
 
-// ---------------------------------------------------------------------------------------------------------------
-// A `resumed::task` as a sender.
-// ---------------------------------------------------------------------------------------------------------------
+}  // namespace detail
 
 template<typename T, typename Rcvr>
 class [[nodiscard]] task_operation {
@@ -159,8 +228,8 @@ class [[nodiscard]] task_operation {
   using receiver_token = stdexec::stop_token_of_t<stdexec::env_of_t<Rcvr>>;
 
   Rcvr rcvr_;
-  task<T> task_;
-  experimental::detail::completion_frame done_;
+  detail::root_result<T> result_;
+  detail::sender_root root_;
   inplace_stop_source source_;
   std::atomic<std::thread::id> forwarding_thread_{};
   bool completion_pending_ = false;
@@ -171,9 +240,9 @@ public:
   using operation_state_concept = stdexec::operation_state_t;
 
   task_operation(task<T>&& t, Rcvr rcvr) :
-      rcvr_(std::move(rcvr)), task_(std::move(t)), done_(experimental::detail::make_completion_frame())
+      rcvr_(std::move(rcvr)), root_(detail::make_sender_root(std::move(t), result_))
   {
-    auto& p = done_.handle().promise();
+    auto& p = root_.handle().promise();
     p.complete = &on_complete;
     p.operation = this;
   }
@@ -182,7 +251,8 @@ public:
   void start() & noexcept
   {
     on_receiver_stop_.emplace(stdexec::get_stop_token(stdexec::get_env(rcvr_)), forward_stop{this});
-    task_.start_root(source_.get_token(), done_.handle());  // may complete, and destroy `*this`, before returning
+    root_.handle().promise().set_stop_token(source_.get_token());
+    root_.handle().resume();  // may complete, and destroy `*this`, before returning
   }
 
 private:
@@ -207,19 +277,14 @@ private:
   void complete() noexcept
   {
     on_receiver_stop_.reset();
-    if (task_.stopped()) {
+    if (result_.error)
+      stdexec::set_error(std::move(rcvr_), std::move(result_.error));
+    else if (!result_.value)
       stdexec::set_stopped(std::move(rcvr_));
-      return;
-    }
-    try {
-      if constexpr (std::is_void_v<T>) {
-        std::move(task_).root_result();
-        stdexec::set_value(std::move(rcvr_));
-      } else
-        stdexec::set_value(std::move(rcvr_), std::move(task_).root_result());
-    } catch (...) {
-      stdexec::set_error(std::move(rcvr_), std::current_exception());
-    }
+    else if constexpr (std::is_void_v<T>)
+      stdexec::set_value(std::move(rcvr_));
+    else
+      stdexec::set_value(std::move(rcvr_), static_cast<T>(std::move(*result_.value)));
   }
 };
 
@@ -229,7 +294,7 @@ class [[nodiscard]] task_sender {
 public:
   using sender_concept = stdexec::sender_t;
   using completion_signatures =
-    stdexec::completion_signatures<typename experimental::detail::set_value_signature<T>::type,
+    stdexec::completion_signatures<typename detail::set_value_signature<T>::type,
                                    stdexec::set_error_t(std::exception_ptr), stdexec::set_stopped_t()>;
 
   explicit task_sender(task<T>&& t) noexcept : task_(std::move(t)) {}
@@ -241,11 +306,23 @@ public:
   }
 };
 
-/// A `resumed::task` as a sender (completes with the value, `std::exception_ptr`, or stopped).
+/// A task as a sender (completes with the value, `std::exception_ptr`, or stopped).
 template<typename T>
 [[nodiscard]] task_sender<T> as_sender(task<T>&& t) noexcept
 {
   return task_sender<T>(std::move(t));
 }
 
-}  // namespace mp_coro::experimental::resumed
+}  // namespace mp_coro::experimental
+
+namespace mp_coro::detail {
+
+/// Found by argument-dependent lookup from `stop_promise::await_transform`: a sender awaited in any of the library's
+/// coroutine types.
+template<experimental::explicit_sender S, stoppable_promise P>
+[[nodiscard]] experimental::sender_awaiter<S> await_transform_hook(S&& s, P&)
+{
+  return experimental::sender_awaiter<S>(std::forward<S>(s));
+}
+
+}  // namespace mp_coro::detail

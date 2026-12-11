@@ -1,0 +1,161 @@
+// The MIT License (MIT)
+//
+// Copyright (c) 2026 Mateusz Pusz
+//
+// Permission is hereby granted, free of charge, to any person obtaining a copy
+// of this software and associated documentation files (the "Software"), to deal
+// in the Software without restriction, including without limitation the rights
+// to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+// copies of the Software, and to permit persons to whom the Software is
+// furnished to do so, subject to the following conditions:
+//
+// The above copyright notice and this permission notice shall be included in all
+// copies or substantial portions of the Software.
+//
+// THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+// IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+// FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+// AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+// LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+// OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+// SOFTWARE.
+
+#pragma once
+
+// EXPERIMENT: the creation-time context of a coroutine frame (docs/coroutine-context.md).
+//
+// A coroutine that declares a `frame_context` parameter allocates its frame from it and hands it to the coroutines it
+// creates. With the proposed language rule the caller does not name it:
+//
+//   task<int> child(int x, frame_context ctx = std::current_coroutine_context());
+//   task<int> parent(frame_context ctx = std::current_coroutine_context())
+//   {
+//     co_return co_await child(1);   // `child` gets `parent`'s promise.context(), i.e. `ctx`
+//   }
+//   sync_await(parent(frame_context{&arena}));   // a root names it once
+//
+// A coroutine without a `frame_context` parameter allocates with `::operator new`, as before, and its children get
+// an empty context.
+
+#include <mp-coro/bits/language_support.h>
+#include <coroutine>
+#include <cstddef>
+#include <cstring>
+#include <memory_resource>
+#include <new>
+#include <type_traits>
+
+namespace mp_coro {
+
+/// What a coroutine hands to the coroutines it creates. In this experiment: only the frame allocator.
+struct frame_context {
+  std::pmr::memory_resource* resource = nullptr;  // `nullptr` means `::operator new`
+  friend constexpr bool operator==(const frame_context&, const frame_context&) = default;
+};
+
+#if !MP_CORO_LANG_COROUTINE_CONTEXT
+// WORKAROUND(no compiler support): `co_await current_context` yields the enclosing coroutine's `promise.context()`;
+// the caller passes it on explicitly (`co_await child(1, co_await current_context)`), which is what the compiler
+// generates for `std::current_coroutine_context()` in a default argument.
+struct current_context_t {
+  explicit current_context_t() = default;
+};
+inline constexpr current_context_t current_context{};
+#endif
+
+namespace detail {
+
+inline constexpr std::size_t frame_alignment = __STDCPP_DEFAULT_NEW_ALIGNMENT__;
+
+// The resource is stored in a footer behind the frame, so `operator delete` needs no ambient state.
+constexpr std::size_t frame_footer_offset(std::size_t size) noexcept
+{
+  constexpr std::size_t a = alignof(std::pmr::memory_resource*);
+  return (size + a - 1) & ~(a - 1);
+}
+
+template<typename T>
+inline constexpr bool is_frame_context = std::is_same_v<std::remove_cvref_t<T>, frame_context>;
+
+template<typename... Args>
+inline constexpr bool has_frame_context = (is_frame_context<Args> || ...);
+
+[[nodiscard]] constexpr frame_context find_frame_context() noexcept { return {}; }
+
+template<typename First, typename... Rest>
+[[nodiscard]] constexpr frame_context find_frame_context(const First& first, const Rest&... rest) noexcept
+{
+  if constexpr (is_frame_context<First>)
+    return first;
+  else
+    return find_frame_context(rest...);
+}
+
+/// Promise mix-in: the frame comes from the coroutine's `frame_context` parameter, if it has one, and
+/// `context()` is what the coroutines it creates inherit.
+class frame_context_promise {
+  frame_context ctx_;
+
+  // GCC inlines `::operator new` into the coroutine and then reports it as mismatched with the class
+  // `operator delete` below (-Wmismatched-new-delete). The two class functions are a matched pair, so this is a
+  // false positive; keeping the call out of line silences it.
+#if defined(__GNUC__) && !defined(__clang__)
+  [[gnu::noinline]]
+#endif
+  static void* allocate_default(std::size_t size)
+  {
+    return ::operator new(size);
+  }
+public:
+  template<typename... Args>
+  explicit frame_context_promise(const Args&... args) noexcept : ctx_(find_frame_context(args...))
+  {
+  }
+
+  template<typename... Args>
+  [[nodiscard]] static void* operator new(std::size_t size, const Args&... args)
+  {
+    std::pmr::memory_resource* r = nullptr;
+    const std::size_t total = frame_footer_offset(size) + sizeof(r);
+    void* p = nullptr;
+    if constexpr (has_frame_context<Args...>) {
+      r = find_frame_context(args...).resource;
+      p = r ? r->allocate(total, frame_alignment) : allocate_default(total);
+    } else
+      p = allocate_default(total);
+    std::memcpy(static_cast<char*>(p) + frame_footer_offset(size), &r, sizeof(r));
+    return p;
+  }
+
+  static void operator delete(void* p, std::size_t size) noexcept
+  {
+    std::pmr::memory_resource* r = nullptr;
+    std::memcpy(&r, static_cast<const char*>(p) + frame_footer_offset(size), sizeof(r));
+    const std::size_t total = frame_footer_offset(size) + sizeof(r);
+    if (r)
+      r->deallocate(p, total, frame_alignment);
+    else
+      ::operator delete(p, total);
+  }
+
+  /// Read by `std::current_coroutine_context()` in the default arguments of the coroutines this one calls.
+  [[nodiscard]] frame_context context() const noexcept { return ctx_; }
+
+#if !MP_CORO_LANG_COROUTINE_CONTEXT
+  // WORKAROUND(no compiler support): see `current_context`
+  [[nodiscard]] auto await_transform(current_context_t) noexcept  // not `const`: see `stop_promise`
+  {
+    struct ready {
+      frame_context ctx;
+      static constexpr bool await_ready() noexcept { return true; }
+      static constexpr void await_suspend(std::coroutine_handle<>) noexcept {}
+      [[nodiscard]] constexpr frame_context await_resume() const noexcept { return ctx; }
+    };
+    return ready{ctx_};
+  }
+#endif
+};
+
+}  // namespace detail
+
+}  // namespace mp_coro

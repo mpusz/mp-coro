@@ -21,27 +21,27 @@
 // SOFTWARE.
 
 
-#include <mp-coro/experimental/context_task.h>
+#include <mp-coro/frame_context.h>
 #include <mp-coro/sync_await.h>
 #include <mp-coro/task.h>
 #ifdef MP_CORO_TEST_STDEXEC
-#include <mp-coro/experimental/stdexec_interop.h>
+#include <mp-coro/experimental/stdexec.h>
 #endif
 #include <iostream>
+#include <memory_resource>
 
 mp_coro::task<int> answer() { co_return 42; }
 
-namespace ex = mp_coro::experimental;
-
-ex::task<int> experimental_answer(ex::frame_context) { co_return 42; }
+// the caller context passed explicitly: compiles with or without the language rules
+mp_coro::task<int> answer_from(mp_coro::frame_context) { co_return 42; }
 
 int main()
 {
-  const int a = mp_coro::sync_await(answer());
-  const int b = *experimental_answer({}).run_inline();
+  const int a = mp_coro::sync_await(answer()).value();
+  const int b = mp_coro::sync_await(answer_from(mp_coro::frame_context{std::pmr::new_delete_resource()})).value();
   int c = 42;
 #ifdef MP_CORO_TEST_STDEXEC
-  c = std::get<0>(stdexec::sync_wait(ex::as_sender(experimental_answer({}))).value());
+  c = std::get<0>(stdexec::sync_wait(mp_coro::experimental::as_sender(answer())).value());
 #endif
   std::cout << "mp-coro: " << a << ' ' << b << ' ' << c << '\n';
   return a == 42 && b == 42 && c == 42 ? 0 : 1;

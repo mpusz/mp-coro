@@ -23,7 +23,7 @@
 // HALO check: with inlining allowed, how many coroutine frames of a three-level chain still reach the global heap?
 // The benchmark disables inlining on purpose; this program shows what the compiler does when it can see through.
 
-#include <mp-coro/experimental/context_task.h>
+#include "rejected_variant_a/frame_hook_task.h"
 #include <mp-coro/sync_await.h>
 #include <mp-coro/task.h>
 #include <atomic>
@@ -45,29 +45,29 @@ void* operator new(std::size_t n)
 void operator delete(void* p) noexcept { std::free(p); }
 void operator delete(void* p, std::size_t) noexcept { std::free(p); }
 
-namespace ex = mp_coro::experimental;
-using new_task = ex::basic_task<int, ex::default_new_policy>;
+namespace variant_a = mp_coro::rejected_variant_a;  // only for comparison
+using new_task = variant_a::basic_task<int, variant_a::default_new_policy>;
 
 static new_task leaf(int x) { co_return x + 1; }
 static new_task middle(int x) { co_return co_await leaf(x) + co_await leaf(x + 1); }
 static new_task top(int x) { co_return co_await middle(x); }
 
-static mp_coro::task<int> legacy_leaf(int x) { co_return x + 1; }
-static mp_coro::task<int> legacy_middle(int x) { co_return co_await legacy_leaf(x) + co_await legacy_leaf(x + 1); }
-static mp_coro::task<int> legacy_top(int x) { co_return co_await legacy_middle(x); }
+static mp_coro::task<int> task_leaf(int x) { co_return x + 1; }
+static mp_coro::task<int> task_middle(int x) { co_return co_await task_leaf(x) + co_await task_leaf(x + 1); }
+static mp_coro::task<int> task_top(int x) { co_return co_await task_middle(x); }
 
 int main(int argc, char**)
 {
   long before = global_allocations.load();
   const int r1 = *top(argc).run_inline();
-  const long experimental = global_allocations.load() - before;
+  const long variant_a_frames = global_allocations.load() - before;
 
   before = global_allocations.load();
-  auto t = legacy_top(argc);
-  const int r2 = mp_coro::sync_await(t);
-  const long legacy = global_allocations.load() - before;  // includes the `sync_await` frame
+  auto t = task_top(argc);
+  const int r2 = mp_coro::sync_await(t).value();
+  const long task_frames = global_allocations.load() - before;  // includes the `sync_await` frame
 
-  std::printf("experimental task: %ld of 4 frames on the heap\n", experimental);
-  std::printf("mp_coro::task:     %ld of 4 frames on the heap\n", legacy - 1);  // minus the frame of `sync_await`
+  std::printf("variant A (rejected): %ld of 4 frames on the heap\n", variant_a_frames);
+  std::printf("mp_coro::task:        %ld of 4 frames on the heap\n", task_frames - 1);  // minus the `sync_await` frame
   return r1 + r2 == 2 * (2 * argc + 3) ? 0 : 1;
 }

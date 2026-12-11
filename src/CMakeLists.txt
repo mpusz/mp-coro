@@ -46,15 +46,12 @@ add_library(mp-coro INTERFACE
     include/mp-coro/async.h
     include/mp-coro/concepts.h
     include/mp-coro/coro_handle.h
-    include/mp-coro/experimental/context_task.h
-    include/mp-coro/experimental/frame_context.h
-    include/mp-coro/experimental/inplace_stop_token.h
-    include/mp-coro/experimental/resumed_stop.h
-    include/mp-coro/experimental/resumed_stop_stdexec.h
-    include/mp-coro/experimental/stdexec_interop.h
-    include/mp-coro/experimental/stop.h
+    include/mp-coro/experimental/stdexec.h
+    include/mp-coro/frame_context.h
     include/mp-coro/generator.h
+    include/mp-coro/inplace_stop_token.h
     include/mp-coro/spawn.h
+    include/mp-coro/stop.h
     include/mp-coro/sync_await.h
     include/mp-coro/task.h
     include/mp-coro/trace.h

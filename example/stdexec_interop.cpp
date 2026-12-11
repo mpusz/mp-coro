@@ -20,186 +20,200 @@
 // OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 // SOFTWARE.
 
-// Interoperation of the experimental task with std::execution (stdexec): a task awaiting senders, and a task
-// used as a sender. Every step is checked; the program aborts on the first failure.
+
+// `mp_coro::task` and std::execution (stdexec), side by side and together.
+//
+// A stop travels differently in the two:
+//   mp_coro::task:          the leaf resumes its coroutine; `await_stopped()` makes it, and every coroutine above it,
+//                           leave its scopes, run `return_stopped()` and complete as stopped
+//   std::execution::task:   `set_stopped()` calls `unhandled_stopped()` in the sender-awaitable; no coroutine is
+//                           resumed, the frames are destroyed later by their owners
+//
+// Then: senders awaited in a task, a task as a sender, and `stdexec::when_all` stopping a task.
+// Needs a compiler with the language rules (the Clang prototype) and stdexec.
 
 #include <exec/single_thread_context.hpp>
-#include <mp-coro/experimental/stdexec_interop.h>
+#include <mp-coro/experimental/stdexec.h>
+#include <mp-coro/inplace_stop_token.h>
+#include <mp-coro/stop.h>
+#include <mp-coro/sync_await.h>
+#include <mp-coro/task.h>
 #include <stdexec/execution.hpp>
-#include <chrono>
 #include <cstdio>
-#include <cstdlib>
 #include <stdexcept>
-#include <string>
 #include <thread>
-#include <vector>
 
-namespace ex = mp_coro::experimental;
-using ex::frame_context;
-
-#define CHECK(...)                                                                         \
-  do {                                                                                     \
-    if (!(__VA_ARGS__)) {                                                                  \
-      std::fprintf(stderr, "%s:%d: CHECK(%s) failed\n", __FILE__, __LINE__, #__VA_ARGS__); \
-      std::abort();                                                                        \
-    }                                                                                      \
-  } while (false)
+using mp_coro::task;
+using mp_coro::experimental::as_sender;
 
 namespace {
 
-std::vector<std::string> events;
+std::thread::id main_thread;
 
-struct guard {
-  std::string name;
-  ~guard() { events.push_back(name); }
+const char* thread_name() { return std::this_thread::get_id() == main_thread ? "main thread" : "other thread"; }
+
+struct trace {
+  const char* name;
+  explicit trace(const char* n) : name(n) {}
+  trace(trace&&) = delete;
+  ~trace() { std::printf("    ~%s (%s)\n", name, thread_name()); }
 };
 
-// ---------------------------------------------------------------------------------------------------------------
-// 1. A task awaits senders.
-// ---------------------------------------------------------------------------------------------------------------
+// ---- the same chain twice ----
 
-[[gnu::noinline]] ex::task<int> add_one(frame_context)
+task<int> leaf()
 {
-  co_return co_await (stdexec::just(41) | stdexec::then([](int x) { return x + 1; }));
+  trace t("leaf");
+  co_await mp_coro::stop_if_requested;
+  co_return 1;
+}
+task<int> middle()
+{
+  trace t("middle");
+  co_return 1 + co_await leaf();
+}
+task<int> top()
+{
+  trace t("top");
+  co_return 1 + co_await middle();
 }
 
-[[gnu::noinline]] ex::task<bool> sees_stop_token(frame_context)
+stdexec::task<int> s_leaf()
 {
-  // the sender reads the task's stop token from the environment of the awaiting promise
-  co_return co_await (stdexec::read_env(stdexec::get_stop_token) |
-                      stdexec::then([](ex::inplace_stop_token t) { return t.stop_requested(); }));
+  trace t("leaf");
+  co_await stdexec::just_stopped();
+  co_return 1;
+}
+stdexec::task<int> s_middle()
+{
+  trace t("middle");
+  co_return 1 + co_await s_leaf();
+}
+stdexec::task<int> s_top()
+{
+  trace t("top");
+  co_return 1 + co_await s_middle();
 }
 
-[[gnu::noinline]] ex::task<int> awaits_stopped(frame_context)
+void destructor_order()
 {
-  guard g{"awaits_stopped"};
-  co_await stdexec::just_stopped();  // `set_stopped` -> `unhandled_stopped()`: completes as stopped, no exception
-  co_return 1;                       // never reached
-}
-
-[[gnu::noinline]] ex::task<int> awaits_error(frame_context)
-{
-  co_await stdexec::just_error(std::make_exception_ptr(std::runtime_error("boom")));
-  co_return 1;  // never reached
-}
-
-[[gnu::noinline]] ex::task<int> handles_stopped(frame_context ctx)
-{
-  const std::optional<int> v = co_await ex::stopped_as_optional(awaits_stopped(ctx));
-  co_return v ? *v : -1;
-}
-
-void task_awaits_senders()
-{
-  CHECK(*add_one({}).run_inline() == 42);
-
-  CHECK(*sees_stop_token({}).run_inline() == false);
-  ex::inplace_stop_source src;
-  src.request_stop();
-  CHECK(*sees_stop_token({}).run_inline(src.get_token()) == true);
-
-  events.clear();
-  CHECK(!awaits_stopped({}).run_inline().has_value());
-  CHECK(events == std::vector<std::string>{"awaits_stopped"});
-
-  try {
-    (void)awaits_error({}).run_inline();
-    CHECK(false);
-  } catch (const std::runtime_error& e) {
-    CHECK(std::string(e.what()) == "boom");
+  std::puts("mp_coro::task, stop requested:");
+  {
+    mp_coro::inplace_stop_source stopped;
+    stopped.request_stop();
+    const auto r = mp_coro::sync_await(top(), stopped.get_token());
+    std::printf("    sync_await returned %s\n", r ? "a value" : "stopped");
   }
-
-  CHECK(*handles_stopped({}).run_inline() == -1);
-  std::puts("1. a task awaits senders: value, stop token from the promise's environment, stopped, error");
+  std::puts("std::execution::task, the leaf awaits just_stopped():");
+  {
+    const auto r = stdexec::sync_wait(s_top());
+    std::printf("    sync_wait returned %s\n", r ? "a value" : "stopped");
+  }
 }
 
-// ---------------------------------------------------------------------------------------------------------------
-// 2. A task as a sender.
-// ---------------------------------------------------------------------------------------------------------------
+// ---- a stop requested from another thread ----
 
-[[gnu::noinline]] ex::task<int> leaf(int x, frame_context) { co_return x + 1; }
-
-[[gnu::noinline]] ex::task<int> chain(int x, frame_context ctx) { co_return co_await leaf(x, ctx) * 2; }
-
-[[gnu::noinline]] ex::task<int> throws(frame_context)
+task<int> waiter()
 {
-  throw std::logic_error("thrown in a task");
+  trace t("waiter");
+  co_await mp_coro::until_stopped{};
+  co_return 0;
+}
+task<int> waiter_parent()
+{
+  trace t("parent");
+  co_return co_await waiter();
+}
+
+void stop_from_another_thread()
+{
+  std::puts("mp_coro::task, stop requested on another thread:");
+  mp_coro::inplace_stop_source src;
+  std::thread stopper([&] { src.request_stop(); });
+  const auto r = mp_coro::sync_await(waiter_parent(), src.get_token());
+  stopper.join();
+  std::printf("    sync_await returned %s\n", r ? "a value" : "stopped");
+}
+
+// ---- senders in a task, and a task as a sender ----
+
+task<int> awaits_senders(exec::single_thread_context& ctx)
+{
+  int v = co_await stdexec::just(40);
+  co_await stdexec::schedule(ctx.get_scheduler());
+  std::printf("    after schedule: on the %s\n", thread_name());
+  v += co_await (stdexec::just(1) | stdexec::then([](int i) { return i + 1; }));
+  co_return v;
+}
+
+task<int> awaits_just_stopped()
+{
+  trace t("awaits just_stopped");
+  co_await stdexec::just_stopped();  // completes this task as stopped, like any other stop
   co_return 0;
 }
 
-[[gnu::noinline]] ex::task<int> pending_io(frame_context)
+stdexec::task<int> std_task_awaiting_task()
 {
-  guard g{"pending_io"};
-  co_await ex::until_stopped{};  // completes as stopped when the receiver's stop token fires
-  co_return 42;                  // never reached
+  // std::execution::task awaits an mp_coro::task through its sender
+  co_return co_await as_sender(middle()) + 100;
 }
 
-[[gnu::noinline]] ex::task<int> session(frame_context ctx)
+stdexec::task<int> five() { co_return 5; }
+
+task<int> task_awaiting_std_task()
 {
-  guard g{"session"};
-  co_return co_await pending_io(ctx);
+  // and an mp_coro::task awaits a std::execution::task (a sender)
+  co_return co_await five() + 1000;
 }
 
-void task_as_sender()
+task<int> fails_on(exec::single_thread_context& ctx)
 {
+  co_await stdexec::schedule(ctx.get_scheduler());
+  throw std::runtime_error("sibling failed");
+}
+
+void interop()
+{
+  exec::single_thread_context ctx;
+  std::puts("senders awaited in an mp_coro::task:");
   {
-    auto [v] = stdexec::sync_wait(ex::as_sender(chain(20, {}))).value();
-    CHECK(v == 42);
+    const auto r = stdexec::sync_wait(as_sender(awaits_senders(ctx)));
+    std::printf("    value %d\n", r ? std::get<0>(*r) : -1);
   }
   {
-    // a sender pipeline around the task, running on another thread
-    exec::single_thread_context worker;
-    auto r = stdexec::sync_wait(stdexec::starts_on(worker.get_scheduler(), ex::as_sender(chain(1, {}))) |
-                                stdexec::then([](int x) { return x + 100; }));
-    CHECK(std::get<0>(r.value()) == 104);
+    const auto r = stdexec::sync_wait(as_sender(awaits_just_stopped()));
+    std::printf("    co_await just_stopped(): %s\n", r ? "a value" : "stopped");
+  }
+  std::puts("std::execution::task and mp_coro::task awaiting each other:");
+  {
+    const auto r = stdexec::sync_wait(std_task_awaiting_task());
+    std::printf("    value %d\n", r ? std::get<0>(*r) : -1);
   }
   {
-    try {
-      (void)stdexec::sync_wait(ex::as_sender(throws({})));
-      CHECK(false);
-    } catch (const std::logic_error& e) {
-      CHECK(std::string(e.what()) == "thrown in a task");
-    }
+    const auto r = stdexec::sync_wait(as_sender(task_awaiting_std_task()));
+    std::printf("    value %d\n", r ? std::get<0>(*r) : -1);
   }
+  std::puts("stdexec::when_all: the sibling fails, the waiting task is stopped and unwinds:");
+  try {
+    (void)stdexec::sync_wait(stdexec::when_all(as_sender(waiter_parent()), as_sender(fails_on(ctx))));
+    std::puts("    no exception (wrong)");
+  } catch (const std::runtime_error& e) {
+    std::printf("    when_all failed with: %s\n", e.what());
+  }
+  std::puts("stdexec::when_all: the sibling completes as stopped:");
   {
-    // `when_all` requests a stop on its other children when one fails: the stop reaches the suspended leaf of
-    // the task through the receiver's stop token (on this thread, inside `when_all`), and the chain unwinds
-    events.clear();
-    try {
-      (void)stdexec::sync_wait(
-        stdexec::when_all(ex::as_sender(session({})),
-                          stdexec::just() | stdexec::then([] { throw std::runtime_error("sibling failed"); })));
-      CHECK(false);
-    } catch (const std::runtime_error& e) {
-      CHECK(std::string(e.what()) == "sibling failed");
-    }
-    CHECK(events == std::vector<std::string>{"pending_io", "session"});
+    const auto r = stdexec::sync_wait(stdexec::when_all(as_sender(waiter_parent()), as_sender(awaits_just_stopped())));
+    std::printf("    when_all: %s\n", r ? "a value" : "stopped");
   }
-  {
-    // a stop requested from another thread while the task is suspended in its leaf
-    events.clear();
-    stdexec::inplace_stop_source src;
-    std::jthread canceller([&] {
-      std::this_thread::sleep_for(std::chrono::milliseconds(20));
-      src.request_stop();
-    });
-    auto r = stdexec::sync_wait(
-      stdexec::write_env(ex::as_sender(session({})), stdexec::prop{stdexec::get_stop_token, src.get_token()}));
-    CHECK(!r.has_value());
-    CHECK(events == std::vector<std::string>{"pending_io", "session"});
-  }
-  {
-    // a task as a sender awaited by another task
-    auto outer = [](frame_context ctx) -> ex::task<int> { co_return co_await ex::as_sender(chain(4, ctx)) + 1; };
-    CHECK(*outer({}).run_inline() == 11);
-  }
-  std::puts("2. a task as a sender: value, on another thread, error, stop from when_all and from another thread");
 }
 
 }  // namespace
 
 int main()
 {
-  task_awaits_senders();
-  task_as_sender();
+  main_thread = std::this_thread::get_id();
+  destructor_order();
+  stop_from_another_thread();
+  interop();
 }

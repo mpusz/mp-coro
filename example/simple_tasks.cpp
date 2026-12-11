@@ -68,11 +68,11 @@ int main()
 {
   try {
     auto task = bar();
-    std::cout << "i = " << sync_await(task) << '\n';
-    sync_await(baz());
-    sync_await(empty());
-    std::cout << sync_await(ref()) << '\n';
-    sync_await(multiple_await());
+    std::cout << "i = " << sync_await(task).value() << '\n';
+    sync_await(baz()).value();
+    sync_await(empty()).value();
+    std::cout << sync_await(ref()).value() << '\n';
+    sync_await(multiple_await()).value();
   } catch (const std::exception& ex) {
     std::cout << "Unhandled exception: " << ex.what() << '\n';
   }

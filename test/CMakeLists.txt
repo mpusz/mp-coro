@@ -29,6 +29,16 @@ add_executable(inplace_stop_token_test inplace_stop_token_test.cpp)
 target_link_libraries(inplace_stop_token_test PRIVATE mp-coro::mp-coro Threads::Threads)
 add_test(NAME inplace_stop_token_test COMMAND inplace_stop_token_test)
 
-add_executable(resumed_stop_test resumed_stop_test.cpp)
-target_link_libraries(resumed_stop_test PRIVATE mp-coro::mp-coro Threads::Threads)
-add_test(NAME resumed_stop_test COMMAND resumed_stop_test)
+add_executable(coroutine_context_test coroutine_context_test.cpp)
+target_link_libraries(coroutine_context_test PRIVATE mp-coro::mp-coro Threads::Threads)
+add_test(NAME coroutine_context_test COMMAND coroutine_context_test)
+
+# with a compiler that implements the language rules, the library's emulation of them is tested too
+if(${projectPrefix}COROUTINE_LANGUAGE_RULES)
+    add_executable(coroutine_context_test_emulated coroutine_context_test.cpp)
+    target_link_libraries(coroutine_context_test_emulated PRIVATE mp-coro::mp-coro Threads::Threads)
+    target_compile_definitions(
+        coroutine_context_test_emulated PRIVATE MP_CORO_LANG_COROUTINE_CONTEXT=0 MP_CORO_LANG_AWAIT_STOPPED=0
+    )
+    add_test(NAME coroutine_context_test_emulated COMMAND coroutine_context_test_emulated)
+endif()

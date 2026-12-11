@@ -24,12 +24,14 @@
 
 #include <mp-coro/bits/synchronized_task.h>
 #include <mp-coro/concepts.h>
+#include <mp-coro/stop.h>
 #include <mp-coro/trace.h>
 #include <mp-coro/type_traits.h>
 #include <atomic>
 #include <coroutine>
 #include <cstdint>
 #include <functional>
+#include <optional>
 #include <ranges>
 #include <tuple>
 #include <type_traits>
@@ -42,11 +44,32 @@ namespace detail {
 class when_all_sync : noncopyable {
   std::atomic<std::size_t> counter_;
   std::coroutine_handle<> continuation_;
+  inplace_stop_source* stop_source_ = nullptr;
 public:
   explicit constexpr when_all_sync(std::size_t count) noexcept : counter_(count + 1)  // +1 for attaching a continuation
   {
   }
   when_all_sync(when_all_sync&& other) noexcept : counter_(other.counter_.load()), continuation_(other.continuation_) {}
+
+  void set_stop_source(inplace_stop_source& source) noexcept { stop_source_ = &source; }
+
+  // One of the operations stopped or failed: the others are asked to stop. The caller has not arrived yet, so
+  // the continuation is not resumed from inside `request_stop()`.
+  void request_stop() noexcept { stop_source_->request_stop(); }
+
+  // A stop requested by the awaiting coroutine. A stop callback may complete an operation on this thread, inside
+  // `request_stop()`; the last one would then resume the continuation, which destroys the stop source while
+  // `request_stop()` still runs. Forwarding counts as one more pending completion, so whoever arrives last resumes
+  // the continuation, after `request_stop()` returned. Nothing is forwarded once all operations are done.
+  void forward_stop() noexcept
+  {
+    std::size_t count = counter_.load(std::memory_order_relaxed);
+    do {
+      if (count == 0) return;
+    } while (!counter_.compare_exchange_weak(count, count + 1, std::memory_order_acq_rel, std::memory_order_relaxed));
+    stop_source_->request_stop();
+    notify_awaitable_completed();
+  }
 
   // Returns false when a continuation is being attached when all work is already done
   // and the current coroutine should be resumed right away via Symmetric Control Transfer.
@@ -78,12 +101,33 @@ constexpr std::size_t tasks_size(const T& container)
 }
 
 template<typename T>
-decltype(auto) start_all_tasks(T& container, when_all_sync& sync)
+decltype(auto) start_all_tasks(T& container, when_all_sync& sync, inplace_stop_token token)
 {
   if constexpr (std::ranges::range<T>)
-    for (auto& t : container) t.start(sync);
+    for (auto& t : container) t.start(sync, token);
   else
-    std::apply([&](auto&... tasks) { (..., tasks.start(sync)); }, container);
+    std::apply([&](auto&... tasks) { (..., tasks.start(sync, token)); }, container);
+}
+
+template<typename T, typename Pred>
+bool any_task(T& container, Pred pred)
+{
+  if constexpr (std::ranges::range<T>) {
+    for (auto& t : container)
+      if (pred(t)) return true;
+    return false;
+  } else
+    return std::apply([&](auto&... tasks) { return (... || pred(tasks)); }, container);
+}
+
+// An exception wins over a stop (as in `std::execution::when_all`): the first one is rethrown.
+template<typename T>
+void rethrow_first_exception(T& container)
+{
+  any_task(container, [](auto& t) {
+    if (t.failed()) (void)t.get();
+    return false;
+  });
 }
 
 template<typename T>
@@ -118,16 +162,18 @@ decltype(auto) make_all_results(T&& container)
   }
 }
 
-template<typename T>
+// `MayStop`: one of the operations may complete as stopped, so the group may too.
+template<typename T, bool MayStop>
 struct when_all_awaitable {
   explicit when_all_awaitable(T&& tasks) : tasks_(std::move(tasks)) {}
 
   decltype(auto) operator co_await() &
   {
-    struct awaiter : awaiter_base {
+    struct awaiter : signal_base {
       decltype(auto) await_resume()
       {
         TRACE_FUNC();
+        this->check_completion();
         return make_all_results(this->awaitable.tasks_);
       }
     };
@@ -136,19 +182,31 @@ struct when_all_awaitable {
 
   decltype(auto) operator co_await() &&
   {
-    struct awaiter : awaiter_base {
+    struct awaiter : signal_base {
       decltype(auto) await_resume()
       {
         TRACE_FUNC();
+        this->check_completion();
         return make_all_results(std::move(this->awaitable.tasks_));
       }
     };
     return awaiter{{*this}};
   }
 
+  /// Await-time context, bound by the awaiting coroutine's promise: a stop requested there stops every operation.
+  void set_stop_token(inplace_stop_token token) noexcept { stop_token_ = token; }
+
 private:
   struct awaiter_base {
+    struct forward_stop {
+      when_all_sync* sync;
+      void operator()() const noexcept { sync->forward_stop(); }
+    };
+
     when_all_awaitable& awaitable;
+    // in the awaiting frame, for as long as the operations run
+    inplace_stop_source stop_source{};
+    std::optional<inplace_stop_callback<forward_stop>> on_stop{};
 
     bool await_ready() const noexcept
     {
@@ -158,12 +216,40 @@ private:
     bool await_suspend(std::coroutine_handle<> handle)
     {
       TRACE_FUNC();
-      start_all_tasks(awaitable.tasks_, awaitable.sync_);
+      awaitable.sync_.set_stop_source(stop_source);
+      if (awaitable.stop_token_.stop_possible()) on_stop.emplace(awaitable.stop_token_, forward_stop{&awaitable.sync_});
+      start_all_tasks(awaitable.tasks_, awaitable.sync_, stop_source.get_token());
       return awaitable.sync_.set_continuation(handle);
     }
+
+    // One of the operations completed as stopped, and none failed.
+    [[nodiscard]] bool group_stopped() const noexcept
+    {
+      if constexpr (MayStop)
+        return any_task(awaitable.tasks_, [](auto& t) { return t.stopped(); }) &&
+               !any_task(awaitable.tasks_, [](auto& t) { return t.failed(); });
+      else
+        return false;
+    }
+
+    void check_completion()
+    {
+      rethrow_first_exception(awaitable.tasks_);
+#if !MP_CORO_LANG_AWAIT_STOPPED
+      if (group_stopped()) throw operation_stopped{};  // WORKAROUND(no compiler support)
+#endif
+    }
   };
+
+  // Only a group that may stop declares `await_stopped()`: the awaiting coroutine then completes as stopped.
+  struct stopping_awaiter_base : awaiter_base {
+    [[nodiscard]] bool await_stopped() const noexcept { return this->group_stopped(); }
+  };
+  using signal_base = std::conditional_t<MayStop, stopping_awaiter_base, awaiter_base>;
+
   T tasks_;
   when_all_sync sync_{tasks_size(tasks_)};
+  inplace_stop_token stop_token_{};
 };
 
 }  // namespace detail
@@ -172,8 +258,9 @@ template<awaitable... Awaitables>
 awaitable auto when_all(Awaitables&&... awaitables)
 {
   TRACE_FUNC();
-  return detail::when_all_awaitable(
-    std::make_tuple(detail::make_synchronized_task<detail::when_all_sync>(std::forward<Awaitables>(awaitables))...));
+  auto tasks =
+    std::make_tuple(detail::make_synchronized_task<detail::when_all_sync>(std::forward<Awaitables>(awaitables))...);
+  return detail::when_all_awaitable<decltype(tasks), (... || may_stop<Awaitables>)>(std::move(tasks));
 }
 
 template<std::ranges::range R>
@@ -189,7 +276,7 @@ awaitable auto when_all(R&& awaitables)
   tasks.reserve(size(awaitables));
   for (auto&& awaitable : awaitables)
     tasks.emplace_back(detail::make_synchronized_task<detail::when_all_sync>(static_cast<element>(awaitable)));
-  return detail::when_all_awaitable(std::move(tasks));
+  return detail::when_all_awaitable<decltype(tasks), may_stop<std::ranges::range_value_t<R>>>(std::move(tasks));
 }
 
 }  // namespace mp_coro

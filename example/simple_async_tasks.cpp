@@ -65,7 +65,7 @@ mp_coro::task<long> bar()
 int main()
 {
   try {
-    std::cout << sync_await(bar()) << "\n";
+    std::cout << sync_await(bar()).value() << "\n";
   } catch (const std::exception& ex) {
     std::cout << "Unhandled exception caught: " << ex.what() << "\n";
   }

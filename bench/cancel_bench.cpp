@@ -29,18 +29,22 @@
 //                  (Capy's style: `auto [ec, n] = co_await ...; if (ec) co_return ...;`)
 //   - stdexec:     `std::execution::task` (stdexec's `stdexec::task`), the leaf awaits `just_stopped()`, every level
 //                  is completed as stopped through `unhandled_stopped()`; the root is `sync_wait`
-//   - stopped:     this branch: the leaf's `co_await stop_if_requested` sees the stop token, `unhandled_stopped()` up
-//   to the root
-//   - awaiter:     the alternative design (resumed_stop.h): the leaf resumes the coroutine, `await_stopped()` makes
-//                  every level unwind itself; emulated with an exception per level
-//   - awaiter, as generated: the same design written as the compiler would generate it: after the resumption the
-//                  caller checks the child's stopped flag and leaves like `co_return` (no exception)
+//   - mp_coro::task: the target design: the leaf's `co_await stop_if_requested` sees the stop token and resumes the
+//                  coroutine, `await_stopped()` makes every level unwind itself. "language" with the Clang prototype;
+//                  the `_emulated` executable forces the library's emulation (an exception per level)
+//   - as generated: the same design written as the compiler would generate it: after the resumption the caller
+//                  checks the child's stopped flag and leaves like `co_return` (a minimal task, no exception)
+//   - variant A:   the rejected frame-hook design (bench/rejected_variant_a/): `unhandled_stopped()` up to the root,
+//                  no coroutine resumed; only for comparison
 // Every variant is also run with nothing cancelled (the same chain completing with a value), so the cost of the
-// cancellation itself is the difference. The first three use the same task type as "stopped"
-// (`basic_task<..., default_new_policy>`), so they differ only in how the cancellation travels.
+// cancellation itself is the difference. Exception and error_code use the task type of variant A
+// (`basic_task<..., default_new_policy>`), so they differ from it only in how the cancellation travels.
 
-#include <mp-coro/experimental/context_task.h>
-#include <mp-coro/experimental/resumed_stop.h>
+#include "rejected_variant_a/frame_hook_task.h"
+#include "run_inline.h"
+#include <mp-coro/inplace_stop_token.h>
+#include <mp-coro/stop.h>
+#include <mp-coro/task.h>
 #include <algorithm>
 #include <chrono>
 #include <coroutine>
@@ -55,7 +59,7 @@
 #define MP_CORO_BENCH_STDEXEC 1
 #endif
 
-namespace ex = mp_coro::experimental;
+namespace variant_a = mp_coro::rejected_variant_a;  // only for comparison
 
 namespace {
 
@@ -84,7 +88,7 @@ bool cancel = false;
   } while (false)
 
 template<typename T>
-using task = ex::basic_task<T, ex::default_new_policy>;
+using task = variant_a::basic_task<T, variant_a::default_new_policy>;
 
 // ---- exception ----
 
@@ -132,15 +136,15 @@ int run_ec(int d)
   return r.ec ? -1 : r.value;
 }
 
-// ---- stopped completion (this branch) ----
+// ---- variant A (rejected): the stopped completion through the frame ----
 
-ex::inplace_stop_source stopped_source;
-ex::inplace_stop_source live_source;
+mp_coro::inplace_stop_source stopped_source;
+mp_coro::inplace_stop_source live_source;
 
 [[gnu::noinline]] task<int> stoppable_chain(int d)
 {
   if (d == 0) {
-    co_await ex::stop_if_requested;
+    co_await variant_a::stop_if_requested;
     co_return 1;
   }
   co_return 1 + co_await stoppable_chain(d - 1);
@@ -152,22 +156,22 @@ int run_stopped(int d)
   return r ? *r : -1;
 }
 
-// ---- "stopped" on the awaiter, emulated (resumed_stop.h) ----
+// ---- the target: mp_coro::task ----
 
-namespace rs = mp_coro::experimental::resumed;
+constexpr const char* stopped_mode = MP_CORO_LANG_AWAIT_STOPPED ? "language" : "emulated";
 
-[[gnu::noinline]] rs::task<int> resumed_chain(int d)
+[[gnu::noinline]] mp_coro::task<int> target_chain(int d)
 {
   if (d == 0) {
-    co_await rs::stop_if_requested;
+    co_await mp_coro::stop_if_requested;
     co_return 1;
   }
-  co_return 1 + co_await resumed_chain(d - 1);
+  co_return 1 + co_await target_chain(d - 1);
 }
 
-int run_resumed(int d)
+int run_target(int d)
 {
-  const auto r = resumed_chain(d).run_inline(cancel ? stopped_source.get_token() : live_source.get_token());
+  const auto r = bench::run_inline(target_chain(d), cancel ? stopped_source.get_token() : live_source.get_token());
   return r ? *r : -1;
 }
 
@@ -184,7 +188,7 @@ class gen_task {
 public:
   struct promise_type {
     std::coroutine_handle<> continuation = std::noop_coroutine();
-    ex::inplace_stop_token token{};
+    mp_coro::inplace_stop_token token{};
     bool stopped = false;
     int value = 0;
 
@@ -248,7 +252,7 @@ public:
     return awaiter{h_};
   }
 
-  [[nodiscard]] result run_inline(ex::inplace_stop_token token) &&
+  [[nodiscard]] result run_inline(mp_coro::inplace_stop_token token) &&
   {
     h_.promise().token = token;
     h_.resume();
@@ -304,9 +308,10 @@ int main()
   const std::vector<int> depths{1, 4, 16, 64};
 
   std::puts("D. cancellation against today's mechanisms: ns per chain, cancelled (completed with a value)");
-  std::puts(
-    "depth | exception | error_code (Capy) | std::execution::task (stdexec) | stopped completion | awaiter "
-    "(emulated: exception) | awaiter (as generated)");
+  std::printf(
+    "depth | exception | error_code (Capy) | std::execution::task (stdexec) | mp_coro::task (%s) | as generated | "
+    "variant A (rejected)\n",
+    stopped_mode);
   for (const int d : depths) {
     const int runs = std::max(1000, 200'000 / (d + 1));
     struct variant {
@@ -318,9 +323,9 @@ int main()
 #else
     variants.push_back({nullptr});
 #endif
-    variants.push_back({run_stopped});
-    variants.push_back({run_resumed});
+    variants.push_back({run_target});
     variants.push_back({run_generated});
+    variants.push_back({run_stopped});
 
     std::printf("%5d", d);
     for (const auto& v : variants) {

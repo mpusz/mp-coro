@@ -111,14 +111,14 @@ int main()
     {
       std::vector<task<void>> v;
       for (int i = 0; i < 3; ++i) v.push_back(make_task(async([] { sleep_for(1s); })));
-      sync_await(when_all(std::move(v)));
+      sync_await(when_all(std::move(v))).value();
     }
 
     {
       std::vector<task<void>> v;
       for (int i = 0; i < 3; ++i) v.push_back(make_task(async([] { sleep_for(1s); })));
       auto a = when_all(v);
-      sync_await(a);
+      sync_await(a).value();
     }
 
     {

@@ -22,16 +22,24 @@
 
 #pragma once
 
-// EXPERIMENT: a lazy task with both customization points of docs/coroutine-context.md:
+// REJECTED DESIGN, kept only as a column of the benchmarks (bench/*.cpp); nothing else uses it.
+//
+// Variant A ("frame hook"): the stopped completion is signalled to the promise of the coroutine that sees the stop
+// (`unhandled_stopped()`), and no coroutine is resumed; the frames are destroyed later by their owners, as in
+// `std::execution::task`. It was rejected for functional reasons (docs/coroutine-context.md): a coroutine cannot
+// react to the stop in its own body. The target design (variant B, `await_stopped()` on the awaiter) is
+// `mp_coro::task` itself.
+//
+// A lazy task with both customization points of docs/coroutine-context.md:
 //   - creation time: the frame allocator, through `AllocPolicy` (frame_context.h)
 //   - await time:    stop token and the "stopped" completion (stop.h)
 // One template parameter for users (`task<T>`); the policy parameter exists only to compare the mechanisms.
 
+#include "frame_context.h"
+#include "stop.h"
 #include <mp-coro/bits/noncopyable.h>
 #include <mp-coro/bits/task_promise_storage.h>
 #include <mp-coro/coro_handle.h>
-#include <mp-coro/experimental/frame_context.h>
-#include <mp-coro/experimental/stop.h>
 #include <concepts>
 #include <coroutine>
 #include <latch>
@@ -40,7 +48,7 @@
 #include <utility>
 #include <variant>
 
-namespace mp_coro::experimental {
+namespace mp_coro::rejected_variant_a {
 
 template<typename T>
 using nonvoid_t = std::conditional_t<std::is_void_v<T>, std::monostate, T>;
@@ -344,4 +352,4 @@ template<typename T, typename AllocPolicy>
   return detail::make_stoppable_root(std::move(t)).run(token);
 }
 
-}  // namespace mp_coro::experimental
+}  // namespace mp_coro::rejected_variant_a

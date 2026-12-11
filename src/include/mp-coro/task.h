@@ -27,6 +27,8 @@
 #include <mp-coro/bits/type_traits.h>
 #include <mp-coro/concepts.h>
 #include <mp-coro/coro_handle.h>
+#include <mp-coro/frame_context.h>
+#include <mp-coro/stop.h>
 #include <mp-coro/trace.h>
 #include <mp-coro/type_traits.h>
 #include <coroutine>
@@ -39,8 +41,29 @@ class [[nodiscard]] task {
 public:
   using value_type = T;
 
-  struct promise_type : private detail::noncopyable, detail::task_promise_storage<T> {
+  struct promise_type :
+      private detail::noncopyable,
+      detail::task_promise_storage<T>,
+      detail::frame_context_promise,
+      detail::stop_promise {
     std::coroutine_handle<> continuation = std::noop_coroutine();
+
+    template<typename... Args>
+    explicit promise_type(const Args&... args) noexcept : detail::frame_context_promise(args...)
+    {
+    }
+
+    using detail::stop_promise::await_transform;
+#if !MP_CORO_LANG_COROUTINE_CONTEXT
+    using detail::frame_context_promise::await_transform;  // WORKAROUND(no compiler support)
+#endif
+#if !MP_CORO_LANG_AWAIT_STOPPED
+    // WORKAROUND(no compiler support): the body was left by `stop_unwind`: complete as stopped, store nothing
+    void unhandled_exception() noexcept
+    {
+      if (!this->unwound_by_stop()) detail::task_promise_storage<T>::unhandled_exception();
+    }
+#endif
 
     static std::suspend_always initial_suspend() noexcept
     {
@@ -68,6 +91,9 @@ public:
     }
   };
 
+  /// Await-time context, bound by the awaiting coroutine's promise.
+  void set_stop_token(inplace_stop_token token) const noexcept { handle_->promise().set_stop_token(token); }
+
   auto operator co_await() const& noexcept
   {
     TRACE_FUNC();
@@ -82,6 +108,9 @@ public:
       [[nodiscard]] decltype(auto) await_resume() const
       {
         TRACE_FUNC();
+#if !MP_CORO_LANG_AWAIT_STOPPED
+        if (this->handle.promise().stopped()) throw operation_stopped{};  // WORKAROUND(no compiler support)
+#endif
         return std::move(this->handle.promise()).get();
       }
     };
@@ -105,9 +134,15 @@ private:
       return handle;
     }
 
+    /// The task completed as stopped: the awaiting coroutine completes as stopped too.
+    [[nodiscard]] bool await_stopped() const noexcept { return handle.promise().stopped(); }
+
     [[nodiscard]] decltype(auto) await_resume() const
     {
       TRACE_FUNC();
+#if !MP_CORO_LANG_AWAIT_STOPPED
+      if (handle.promise().stopped()) throw operation_stopped{};  // WORKAROUND(no compiler support)
+#endif
       return handle.promise().get();
     }
   };

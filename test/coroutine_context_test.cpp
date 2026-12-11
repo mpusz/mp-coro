@@ -1,0 +1,430 @@
+// The MIT License (MIT)
+//
+// Copyright (c) 2026 Mateusz Pusz
+//
+// Permission is hereby granted, free of charge, to any person obtaining a copy
+// of this software and associated documentation files (the "Software"), to deal
+// in the Software without restriction, including without limitation the rights
+// to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+// copies of the Software, and to permit persons to whom the Software is
+// furnished to do so, subject to the following conditions:
+//
+// The above copyright notice and this permission notice shall be included in all
+// copies or substantial portions of the Software.
+//
+// THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+// IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+// FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+// AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+// LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+// OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+// SOFTWARE.
+
+// The caller context and the stopped completion of `mp_coro::task`, `sync_await`, `when_all` and `spawn`.
+// Built twice when the compiler implements the language rules: as is, and with the library's emulation forced
+// (`MP_CORO_LANG_...=0`); with other compilers only the emulation is built.
+
+#include <mp-coro/frame_context.h>
+#include <mp-coro/spawn.h>
+#include <mp-coro/stop.h>
+#include <mp-coro/sync_await.h>
+#include <mp-coro/task.h>
+#include <mp-coro/when_all.h>
+#include <coroutine>
+#include <cstdio>
+#include <cstdlib>
+#include <memory_resource>
+#include <mutex>
+#include <optional>
+#include <stdexcept>
+#include <string>
+#include <thread>
+#include <type_traits>
+#include <vector>
+
+using mp_coro::frame_context;
+using mp_coro::inplace_stop_source;
+using mp_coro::task;
+
+#define CHECK(...)                                                                         \
+  do {                                                                                     \
+    if (!(__VA_ARGS__)) {                                                                  \
+      std::fprintf(stderr, "%s:%d: CHECK(%s) failed\n", __FILE__, __LINE__, #__VA_ARGS__); \
+      std::abort();                                                                        \
+    }                                                                                      \
+  } while (false)
+
+// The same tests in both modes. With the language rule the caller context is a default argument; without it the
+// caller passes it explicitly, which is what the compiler generates.
+#if MP_CORO_LANG_COROUTINE_CONTEXT
+#define CALLER_CONTEXT_AS(name) [[maybe_unused]] frame_context name = __builtin_current_coroutine_context()
+#define WITH_CONTEXT(...) (__VA_ARGS__)
+#else
+#define CALLER_CONTEXT_AS(name) [[maybe_unused]] frame_context name
+#define WITH_CONTEXT(...) (__VA_ARGS__ __VA_OPT__(, ) co_await mp_coro::current_context)
+#endif
+#define CALLER_CONTEXT CALLER_CONTEXT_AS(ctx)
+
+namespace {
+
+// Coroutines of one test may unwind on different threads at the same time (a stop from another thread).
+std::vector<std::string> events;
+std::mutex events_mutex;
+
+void record(std::string event)
+{
+  const std::scoped_lock lock(events_mutex);
+  events.push_back(std::move(event));
+}
+
+struct trace {
+  std::string name;
+  explicit trace(std::string n) : name(std::move(n)) {}
+  trace(trace&&) = delete;
+  ~trace() { record("~" + name); }
+};
+
+class counting_resource : public std::pmr::memory_resource {
+public:
+  int allocations = 0, live = 0;
+private:
+  void* do_allocate(std::size_t n, std::size_t a) override
+  {
+    ++allocations;
+    ++live;
+    return std::pmr::new_delete_resource()->allocate(n, a);
+  }
+  void do_deallocate(void* p, std::size_t n, std::size_t a) override
+  {
+    --live;
+    std::pmr::new_delete_resource()->deallocate(p, n, a);
+  }
+  [[nodiscard]] bool do_is_equal(const memory_resource& o) const noexcept override { return this == &o; }
+};
+
+// ---- the caller context ----
+
+// `noinline` keeps every frame on the heap: with inlining Clang elides them (HALO), which is right but leaves
+// nothing to count.
+[[gnu::noinline]] task<int> leaf(CALLER_CONTEXT)
+{
+  trace t("leaf");
+  co_await mp_coro::stop_if_requested;
+  record("leaf after stop_if_requested");
+  co_return ctx.resource != nullptr ? 1 : 100;
+}
+
+[[gnu::noinline]] task<int> middle(CALLER_CONTEXT)
+{
+  trace t("middle");
+  const int v = co_await leaf WITH_CONTEXT();
+  record("middle after leaf");
+  co_return v + 1;
+}
+
+// a plain function that returns a task: it takes the context and passes it on
+task<int> middle_wrapper(CALLER_CONTEXT) { return middle(ctx); }
+
+[[gnu::noinline]] task<int> top(CALLER_CONTEXT)
+{
+  trace t("top");
+  const int v = co_await middle_wrapper WITH_CONTEXT();
+  record("top after middle");
+  co_return v + 1;
+}
+
+void every_frame_comes_from_the_root_context()
+{
+  events.clear();
+  counting_resource mr;
+  CHECK(mp_coro::sync_await(top(frame_context{&mr})) == 3);
+  CHECK(mr.allocations == 3);  // top, middle, leaf (the wrapper is not a coroutine)
+  CHECK(mr.live == 0);
+}
+
+void an_empty_context_allocates_with_operator_new() { CHECK(mp_coro::sync_await(top(frame_context{})) == 102); }
+
+task<int> no_context_parameter() { co_return co_await leaf(frame_context{}); }
+
+void a_task_without_a_context_parameter_still_works() { CHECK(mp_coro::sync_await(no_context_parameter()) == 100); }
+
+// A coroutine lambda gets the context like any coroutine: its default argument is evaluated in the caller.
+[[gnu::noinline]] task<int> calls_a_lambda(CALLER_CONTEXT)
+{
+  auto lambda = [](int x, CALLER_CONTEXT_AS(lambda_ctx)) -> task<int> {
+    co_await mp_coro::stop_if_requested;
+    co_return lambda_ctx.resource != nullptr ? x : -x;
+  };
+  co_return co_await lambda WITH_CONTEXT(7);
+}
+
+void a_coroutine_lambda_gets_the_context()
+{
+  counting_resource mr;
+  CHECK(mp_coro::sync_await(calls_a_lambda(frame_context{&mr})) == 7);
+  CHECK(mr.allocations >= 1 && mr.allocations <= 2);  // the lambda's frame may be elided into the caller's
+  CHECK(mr.live == 0);
+}
+
+// ---- the stopped completion ----
+
+void sync_await_returns_an_optional_for_what_may_stop()
+{
+  static_assert(std::is_same_v<decltype(mp_coro::sync_await(top(frame_context{}))), std::optional<int>>);
+  static_assert(std::is_same_v<decltype(mp_coro::sync_await(std::suspend_never{})), void>);
+}
+
+void stop_unwinds_every_level_innermost_first_before_the_root_returns()
+{
+  events.clear();
+  inplace_stop_source src;
+  src.request_stop();
+  CHECK(!mp_coro::sync_await(top(frame_context{}), src.get_token()));
+  // no level ran the code after its await
+  CHECK((events == std::vector<std::string>{"~leaf", "~middle", "~top"}));
+}
+
+task<int> handles_the_stop(CALLER_CONTEXT)
+{
+  trace t("handler");
+  const auto r = co_await mp_coro::stopped_as_optional(middle WITH_CONTEXT());
+  record(r ? "handler: value" : "handler: stopped");
+  co_return r ? *r : -1;
+}
+
+void a_stop_can_be_handled_around_one_await()
+{
+  events.clear();
+  inplace_stop_source src;
+  src.request_stop();
+  CHECK(mp_coro::sync_await(handles_the_stop(frame_context{}), src.get_token()) == -1);
+  CHECK((events == std::vector<std::string>{"~leaf", "~middle", "handler: stopped", "~handler"}));
+}
+
+task<int> throws()
+{
+  trace t("thrower");
+  co_await mp_coro::stop_if_requested;
+  throw std::runtime_error("boom");
+}
+
+task<int> awaits_thrower() { co_return co_await throws(); }
+
+void exceptions_still_travel_as_exceptions()
+{
+  bool caught = false;
+  try {
+    (void)mp_coro::sync_await(awaits_thrower());
+  } catch (const std::runtime_error&) {
+    caught = true;
+  }
+  CHECK(caught);
+}
+
+task<int> waits_for_stop()
+{
+  trace t("waiter");
+  co_await mp_coro::until_stopped{};
+  record("waiter after await");  // never reached
+  co_return 0;
+}
+
+task<int> awaits_waiter() { co_return co_await waits_for_stop(); }
+
+void a_stop_from_another_thread_resumes_and_unwinds_there()
+{
+  for (int i = 0; i < 200; ++i) {
+    inplace_stop_source src;
+    std::thread stopper([&] { src.request_stop(); });
+    const auto r = mp_coro::sync_await(awaits_waiter(), src.get_token());
+    stopper.join();
+    CHECK(!r);
+  }
+}
+
+void a_stop_requested_before_the_leaf_suspends()
+{
+  inplace_stop_source src;
+  src.request_stop();
+  CHECK(!mp_coro::sync_await(awaits_waiter(), src.get_token()));
+}
+
+// a leaf that reports "stopped" without a stop token
+struct stopped_now {
+  static constexpr bool await_ready() noexcept { return true; }
+  static constexpr void await_suspend(std::coroutine_handle<>) noexcept {}
+  static constexpr bool await_stopped() noexcept { return true; }
+  static constexpr void await_resume() noexcept {}
+};
+
+// a leaf that declares statically that it never stops: no check, no `return_stopped()` needed
+struct never_stops {
+  static constexpr bool await_ready() noexcept { return true; }
+  static constexpr void await_suspend(std::coroutine_handle<>) noexcept {}
+  static constexpr bool await_stopped() noexcept { return false; }
+  static constexpr int await_resume() noexcept { return 3; }
+};
+static_assert(mp_coro::may_stop<stopped_now>);
+static_assert(!mp_coro::may_stop<never_stops>);
+static_assert(!mp_coro::may_stop<std::suspend_always>);
+// a group may stop only when one of its operations may
+static_assert(mp_coro::may_stop<decltype(mp_coro::when_all(std::suspend_never{}, stopped_now{}))>);
+static_assert(!mp_coro::may_stop<decltype(mp_coro::when_all(never_stops{}, never_stops{}))>);
+static_assert(mp_coro::may_stop<decltype(mp_coro::when_all(std::declval<std::vector<task<void>>&>()))>);
+
+task<int> stops_by_itself()
+{
+  trace t("self-stopping");
+  co_await stopped_now{};
+  co_return co_await never_stops{};
+}
+
+void a_chain_may_stop_without_a_stop_token()
+{
+  events.clear();
+  CHECK(!mp_coro::sync_await(stops_by_itself()));
+  CHECK((events == std::vector<std::string>{"~self-stopping"}));
+}
+
+task<int> catch_all_and_the_stop()
+{
+  trace t("catcher");
+  try {
+    co_await mp_coro::stop_if_requested;
+  } catch (...) {
+    record("catch (...) entered");
+    co_return 5;
+  }
+  co_return 0;
+}
+
+void catch_all_and_the_stop_in_each_mode()
+{
+  events.clear();
+  inplace_stop_source src;
+  src.request_stop();
+  // in both modes the task completes as stopped
+  CHECK(!mp_coro::sync_await(catch_all_and_the_stop(), src.get_token()));
+#if MP_CORO_LANG_AWAIT_STOPPED
+  CHECK((events == std::vector<std::string>{"~catcher"}));  // no handler sees the stop
+#else
+  // WORKAROUND(no compiler support): the emulated stop is an exception, so `catch (...)` is entered
+  CHECK((events == std::vector<std::string>{"catch (...) entered", "~catcher"}));
+#endif
+}
+
+// ---- when_all ----
+
+task<int> fails()
+{
+  co_await std::suspend_never{};
+  throw std::runtime_error("sibling failed");
+}
+
+void when_all_a_failure_stops_the_siblings()
+{
+  events.clear();
+  bool caught = false;
+  try {
+    (void)mp_coro::sync_await(mp_coro::when_all(waits_for_stop(), fails()));
+  } catch (const std::runtime_error&) {
+    caught = true;
+  }
+  CHECK(caught);
+  CHECK((events == std::vector<std::string>{"~waiter"}));
+}
+
+void when_all_a_stopped_child_stops_the_siblings_and_the_group()
+{
+  events.clear();
+  CHECK(!mp_coro::sync_await(mp_coro::when_all(waits_for_stop(), stops_by_itself())));
+  CHECK(events.size() == 2);
+}
+
+void when_all_the_awaiting_coroutine_stop_token_reaches_every_child()
+{
+  for (int i = 0; i < 100; ++i) {
+    inplace_stop_source src;
+    std::thread stopper([&] { src.request_stop(); });
+    CHECK(!mp_coro::sync_await(mp_coro::when_all(waits_for_stop(), awaits_waiter()), src.get_token()));
+    stopper.join();
+  }
+}
+
+void when_all_completes_with_values()
+{
+  const auto r = mp_coro::sync_await(mp_coro::when_all(top(frame_context{}), top(frame_context{})));
+  CHECK(r && std::get<0>(*r) == 102 && std::get<1>(*r) == 102);
+}
+
+// ---- spawn ----
+
+void a_spawned_operation_may_stop()
+{
+  events.clear();
+  // completes as stopped: nothing to report, no `std::terminate()`
+  mp_coro::spawn([]() -> task<void> { (void)co_await stops_by_itself(); }());
+  CHECK((events == std::vector<std::string>{"~self-stopping"}));
+}
+
+#if !MP_CORO_LANG_AWAIT_STOPPED && !MP_CORO_DETAIL_HAS_COROUTINE_CONTEXT_PROTOTYPE
+// WORKAROUND(no compiler support): a coroutine type that does not ask `await_stopped()` gets an exception. With the
+// language, awaiting a task in a coroutine whose promise has no `return_stopped()` does not compile, and a compiler
+// with the rule rejects it also when the library's emulation is forced.
+struct legacy {
+  struct promise_type {
+    int value = 0;
+    legacy get_return_object() { return {std::coroutine_handle<promise_type>::from_promise(*this)}; }
+    static std::suspend_never initial_suspend() noexcept { return {}; }
+    static std::suspend_always final_suspend() noexcept { return {}; }
+    void return_value(int v) { value = v; }
+    static void unhandled_exception() { std::terminate(); }
+  };
+  std::coroutine_handle<promise_type> h;
+};
+
+legacy legacy_caller()
+{
+  try {
+    co_return co_await stops_by_itself();
+  } catch (const mp_coro::operation_stopped&) {
+    co_return -2;
+  }
+}
+
+void emulation_a_coroutine_without_return_stopped_gets_an_exception()
+{
+  const auto l = legacy_caller();
+  CHECK(l.h.promise().value == -2);
+  l.h.destroy();
+}
+#endif
+
+}  // namespace
+
+int main()
+{
+  every_frame_comes_from_the_root_context();
+  an_empty_context_allocates_with_operator_new();
+  a_task_without_a_context_parameter_still_works();
+  a_coroutine_lambda_gets_the_context();
+  sync_await_returns_an_optional_for_what_may_stop();
+  stop_unwinds_every_level_innermost_first_before_the_root_returns();
+  a_stop_can_be_handled_around_one_await();
+  exceptions_still_travel_as_exceptions();
+  a_stop_from_another_thread_resumes_and_unwinds_there();
+  a_stop_requested_before_the_leaf_suspends();
+  a_chain_may_stop_without_a_stop_token();
+  catch_all_and_the_stop_in_each_mode();
+  when_all_a_failure_stops_the_siblings();
+  when_all_a_stopped_child_stops_the_siblings_and_the_group();
+  when_all_the_awaiting_coroutine_stop_token_reaches_every_child();
+  when_all_completes_with_values();
+  a_spawned_operation_may_stop();
+#if !MP_CORO_LANG_AWAIT_STOPPED && !MP_CORO_DETAIL_HAS_COROUTINE_CONTEXT_PROTOTYPE
+  emulation_a_coroutine_without_return_stopped_gets_an_exception();
+#endif
+  std::printf("coroutine_context_test (context: %s, stopped: %s): all passed\n",
+              MP_CORO_LANG_COROUTINE_CONTEXT ? "language" : "emulated",
+              MP_CORO_LANG_AWAIT_STOPPED ? "language" : "emulated");
+}

@@ -50,7 +50,7 @@ mp_coro::task<> sleepy()
 int main()
 {
   try {
-    mp_coro::sync_await(sleepy());
+    mp_coro::sync_await(sleepy()).value();
   } catch (const std::exception& ex) {
     std::cout << "Unhandled exception: " << ex.what() << '\n';
   }

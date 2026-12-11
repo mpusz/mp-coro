@@ -24,6 +24,7 @@
 
 #include <mp-coro/bits/noncopyable.h>
 #include <mp-coro/concepts.h>
+#include <mp-coro/stop.h>
 #include <mp-coro/trace.h>
 #include <exception>
 
@@ -33,12 +34,19 @@ namespace detail {
 
 class eager_task {
 public:
-  struct promise_type : private detail::noncopyable {
+  // a spawned operation that completes as stopped just ends (`stop_promise::return_stopped()`)
+  struct promise_type : private detail::noncopyable, stop_promise {
     static std::suspend_never initial_suspend() noexcept { return {}; }
     static std::suspend_never final_suspend() noexcept { return {}; }
     static eager_task get_return_object() noexcept { return {}; }
     static void return_void() noexcept {}
-    static void unhandled_exception() noexcept { std::terminate(); }
+    void unhandled_exception() const noexcept
+    {
+#if !MP_CORO_LANG_AWAIT_STOPPED
+      if (this->unwound_by_stop()) return;  // WORKAROUND(no compiler support)
+#endif
+      std::terminate();
+    }
   };
 private:
   eager_task() = default;
