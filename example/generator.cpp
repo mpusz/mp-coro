@@ -21,7 +21,6 @@
 // SOFTWARE.
 
 #include <mp-coro/generator.h>
-#include <mp-coro/type_traits.h>
 #include <cstdint>
 #include <iostream>
 #include <ranges>
