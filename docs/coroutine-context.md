@@ -95,8 +95,9 @@ compiler evaluates that default argument at the outermost call site.
 
 ## The language rules
 
-Implemented in Clang, branch `coroutine-context` of the LLVM fork (commits `4831687370`, `8a87dec0ac` and `fd9bab9fac`, on LLVM
-`main` 24.0.0git). The note `clang/docs/CoroutineContextPrototype.md` there describes the prototype and lists 13
+Implemented in Clang, branch
+[`feature/coroutine-context`](https://github.com/mpusz/llvm-project/tree/feature/coroutine-context) of
+`mpusz/llvm-project` (commits `4831687370`, `8a87dec0ac` and `fd9bab9fac`, on LLVM `main` 24.0.0git). The note `clang/docs/CoroutineContextPrototype.md` there describes the prototype and lists 13
 wording questions it raised.
 
 ### Creation time: `std::current_coroutine_context()`

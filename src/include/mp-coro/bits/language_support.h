@@ -31,10 +31,11 @@
 //                                   scope (no handler sees it) and its promise's `return_stopped()` runs. A coroutine
 //                                   whose promise has no `return_stopped()` cannot await such an awaiter.
 //
-// Both default to 1 with the Clang prototype (llvm-project branch `coroutine-context`) and to 0 elsewhere; either can
-// be forced with `-D...=0` (or `=1`). With 0, the library emulates the rule: every such piece of code is marked
-// `WORKAROUND(no compiler support)` and compiled only under `#if !MP_CORO_LANG_...`. The emulation exists for unit
-// tests and measurements on today's compilers; the examples and the documentation show the language version.
+// Both default to 1 with the Clang prototype (mpusz/llvm-project, branch `feature/coroutine-context`) and to 0
+// elsewhere; either can be forced with `-D...=0` (or `=1`). With 0, the library emulates the rule: every such piece of
+// code is marked `WORKAROUND(no compiler support)` and compiled only under `#if !MP_CORO_LANG_...`. The emulation
+// exists for unit tests and measurements on today's compilers; the examples and the documentation show the language
+// version.
 
 #if defined(__has_builtin)
 #if __has_builtin(__builtin_current_coroutine_context)
