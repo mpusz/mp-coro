@@ -5,8 +5,8 @@ have the design, an implementation in a compiler, and real code to discuss.
 
 The branch shows the target interfaces: `mp_coro::task<T>` and the library's existing algorithms (`sync_await`,
 `when_all`, `spawn`) written as the language rules would let them be written. A Clang prototype implements the rules;
-the examples need it. Without it the same library builds on any C++20 compiler through an emulation, kept apart and
-described at the end with its cost.
+the examples that use them need it. Without it the same library builds on any C++23 compiler through an emulation,
+kept apart and described at the end with its cost.
 
 ## The claim
 
@@ -17,8 +17,8 @@ C++20 coroutines left two things to libraries, and every library now solves them
    `std::allocator_arg_t` parameter on every signature and call site (`std::execution::task`, P3552R3/P3980R1) or an
    ambient thread-local slot (Capy; P4506R0 proposes to standardize it as `std::pmr::get_current_frame_allocator()`).
 2. **Cancellation.** A coroutine can return or throw; it cannot *stop*. `std::execution` added
-   `promise.unhandled_stopped()` as what P2300R10 itself calls "a library extension of the coroutine promise
-   interface"; a stop that propagates into a coroutine whose promise lacks it calls `std::terminate`. Capy reports a stop as an
+   `promise.unhandled_stopped()` as what P2300R10 itself calls "a library extension of the coroutine promise interface";
+   a stop that propagates into a coroutine whose promise lacks it calls `std::terminate`. Capy reports a stop as an
    `error_code` that every level checks by hand.
 
 These are **two different customization points, bound at different times and in different scopes**:
@@ -27,7 +27,7 @@ These are **two different customization points, bound at different times and in 
 | --- | --- | --- |
 | Bound when | the coroutine is *created* (`f(args)`) | the coroutine is *awaited* (`co_await`, `connect`) |
 | Scope | the creating coroutine's frame | the awaiting chain |
-| Why not the other way | at await time the frame already exists | at creation time the stop token may be the wrong one: `when_all(f(), g())` creates both children in the caller's context, then gives each its own token |
+| Why not the other way | at await time the frame already exists | at creation time the stop token may be the wrong one: `when_all(f(), g())` creates both children in the caller's context, then gives them the group's token, not the caller's |
 | Language support needed | a way for the callee's `operator new` to see the caller's context | a way for *any* coroutine to complete as stopped, signaled by the awaiter it is resumed from |
 
 ## What the user writes
@@ -51,21 +51,23 @@ mp_coro::task<int> fallback(frame_context ctx = std::current_coroutine_context()
 }
 
 // Root: the allocator once, at creation; the stop token once, at the await.
-std::optional<int> r = mp_coro::sync_await(fallback(frame_context{&arena}), stop_source.get_token());
-// empty when the chain completed as stopped
+mp_coro::inplace_stop_source src;
+std::optional<int> r = mp_coro::sync_await(fallback(frame_context{&arena}), src.get_token());
+// an optional because a task may complete as stopped; here it never is empty: `fallback` handles the stop (-1)
 ```
 
-This is condensed from `example/coroutine_context.cpp`, which checks every step and writes
+This is adapted from `example/coroutine_context.cpp`, which checks every step and writes
 `mp_coro::current_coroutine_context()` in place of `std::current_coroutine_context()`. As implementations write
-`std::source_location::current()`, it is an ordinary function whose own default argument is the compiler's builtin (`__builtin_current_coroutine_context()` in the prototype); the
-compiler evaluates that default argument at the outermost call site.
+`std::source_location::current()`, it is an ordinary function whose own default argument is the compiler's builtin
+(`__builtin_current_coroutine_context()` in the prototype); the compiler evaluates that default argument at the
+outermost call site.
 
 - **One template parameter.** `mp_coro::task<T>` has neither the allocator nor the stop token nor an environment in
   its type. The allocator travels as a call parameter, the stop token through the await.
 - **A missing context does not compile.** A `task` coroutine without a `frame_context` parameter is ill-formed (the
-  library's promise constructor says so in a `static_assert`), so a context cannot be dropped halfway down a chain.
-  `std::current_coroutine_context()` in a function that is not a coroutine is ill-formed too: a plain function that
-  returns a task takes the context as a parameter and passes it on. A root (`main`, a callback, a coroutine of
+  library's promise constructor says so in a `static_assert`), so a context cannot be dropped by accident halfway down a
+  chain. `std::current_coroutine_context()` in a function that is not a coroutine is ill-formed too: a plain function
+  that returns a task takes the context as a parameter and passes it on. A root (`main`, a callback, a coroutine of
   another type) passes the context explicitly, as above; `frame_context{}` means `operator new`.
 - **Stopped is a third completion.** When an awaiter reports a stop (its `await_stopped()` returns `true` after the
   resumption, see [Await time](#await-time-await_stopped-and-return_stopped)), the awaiting coroutine leaves every
@@ -78,29 +80,30 @@ compiler evaluates that default argument at the outermost call site.
 
 ### The library's algorithms
 
-- **`sync_await(a, token = {})`** returns an optional (`stopped_optional<T>`: `std::optional<T>`, with
-  `std::monostate` for `void` and `std::reference_wrapper` for a reference) when `a` may complete as stopped (its awaiter declares
-  `await_stopped()`), and `T` otherwise, with or without a token. The optional is empty whether the stop was
-  requested through `token` or an awaited operation decided to stop by itself; `std::this_thread::sync_wait` returns
-  an optional for the same reason.
+- **`sync_await(a, token = {})`** returns an optional (`stopped_optional<T>`: `std::optional<T>`, with `std::monostate`
+  for `void` and `std::reference_wrapper` for a reference) when `a` may complete as stopped (`may_stop<A>`: its awaiter
+  declares an `await_stopped()` that is not a `static constexpr` `false`), and `T` otherwise, with or without a token.
+  The optional is empty whether the stop was requested through `token` or an awaited operation decided to stop by
+  itself; `std::this_thread::sync_wait` returns an optional for the same reason.
 - **`when_all(a...)`** owns an `inplace_stop_source` for its operations and forwards the awaiting coroutine's stop
   request to it. An operation that fails or completes as stopped asks the others to stop. The group completes with
   the exception that arrived first if any operation failed, otherwise as stopped if any stopped, otherwise with the
   values: the semantics of `std::execution::when_all`. A group may stop only if one of its operations may.
 - **`when_any(a...)`**: the first operation to complete, with a value, an exception or as stopped, decides the
   result; the others are asked to stop, and the group completes when all of them did, as stopped if the awaiting
-  coroutine requested a stop. The semantics of stdexec's `exec::when_any`.
+  coroutine requested a stop and one of the operations may stop. The semantics of stdexec's `exec::when_any`.
 - **`spawn(a)`**: an operation that completes as stopped has nothing to report; an exception still terminates.
 - **Leaves and adaptors** (`mp-coro/stop.h`): `stop_if_requested` (a cancellation point), `until_stopped` (suspends
-  until a stop is requested, a stand-in for pending I/O), `get_stop_token`, `stopped_as_optional(a)` (handles the
-  stop of one await and can be awaited in any coroutine), and the concept `may_stop<A>`.
+  until a stop is requested, a stand-in for pending I/O), `get_stop_token`, `stopped_as_optional(a)` (handles the stop
+  of one await and can be awaited in a coroutine whose promise has no `return_stopped()`), and the concept
+  `may_stop<A>`.
 
 ## The language rules
 
 Implemented in Clang, branch
 [`feature/coroutine-context`](https://github.com/mpusz/llvm-project/tree/feature/coroutine-context) of
-`mpusz/llvm-project` (commits `4831687370`, `8a87dec0ac` and `fd9bab9fac`, on LLVM `main` 24.0.0git). The note `clang/docs/CoroutineContextPrototype.md` there describes the prototype and lists 13
-wording questions it raised.
+`mpusz/llvm-project` (commits `4831687370`, `8a87dec0ac` and `fd9bab9fac`, on LLVM `main` 24.0.0git). The note
+`clang/docs/CoroutineContextPrototype.md` there describes the prototype and lists 13 wording questions it raised.
 
 ### Creation time: `std::current_coroutine_context()`
 
@@ -109,8 +112,8 @@ wording questions it raised.
   Written directly in a coroutine body it is that coroutine's `promise.context()`.
 - Anywhere else where it is potentially evaluated, it is **ill-formed**: in a function that is not a coroutine, a
   lambda inside a coroutine included (a lambda that is itself a coroutine uses its own promise). A context silently
-  lost would make the feature pointless. Default arguments do not survive a function pointer, `std::invoke`, `std::function` or
-  `std::bind`; there the context is passed explicitly anyway.
+  lost would make the feature pointless. Default arguments do not survive a function pointer, `std::invoke`,
+  `std::function` or `std::bind`; there the context is passed explicitly anyway.
 - **[dcl.fct.def.coroutine]**: the optional promise member `context()`.
 - Nothing else changes. The parameter reaches `operator new` and the promise constructor through today's parameter
   preview. It is an ordinary parameter, so the language change alters no ABI; a function that adopts the parameter
@@ -172,14 +175,14 @@ a foreign awaitable that does not accept a token is not cancelled.
 
 ### In the compiler
 
-What the Clang prototype does (about 380 lines in Sema plus 30 of diagnostics, 60 in CodeGen, the rest is AST
+What the Clang prototype does (about 390 lines in Sema plus 30 of diagnostics, 60 in CodeGen, the rest is AST
 plumbing):
 
 - **The builtin:** a new expression, rebuilt at every call site like `__builtin_source_location()`. Its uses are
   resolved when the enclosing function body ends, because only then is it known whether the function is a
   coroutine. It is diagnosed outside a coroutine, where the promise has no `context()`, and where `context()` does not
   convert to the parameter's type.
-- **The stop check:** every `co_await` and `co_yield` expression whose awaiter may stop gets a fourth
+- **The stop check:** every `co_await` and `co_yield` expression whose awaiter may stop gets one more
   sub-expression, `await_stopped()`. The static "may stop" test looks for the member and evaluates a `static
   constexpr` one.
 - **The stop path in CodeGen:** a branch through the cleanups, as for `co_return`, to one `coro.stopped` block that
@@ -187,22 +190,25 @@ plumbing):
   stop.
 - **The diagnostics** for a missing or throwing `return_stopped()` and for an `await_stopped()` that is not
   convertible to `bool`.
-- **Tests:** Sema and CodeGen lit tests for both rules, and a PCH round trip.
+- **Tests:** Sema lit tests for both rules, a CodeGen test of the stop path, and a PCH round trip that also checks
+  the generated code of both.
 
 Not done in the prototype: `stopped { }` blocks. A default argument reached through another one works and is tested
 for the library form, `current_coroutine_context(ctx = __builtin_current_coroutine_context())`; deeper nesting
-through user functions is not tested. A destructor that throws on the stop path is caught by an enclosing `catch` and the stop is lost;
-wording question 12 asks whether it should call `std::terminate` instead.
+through user functions is not tested. A destructor that throws on the stop path is caught by an enclosing `catch`
+and the stop is lost; wording question 12 asks whether it should call `std::terminate` instead.
 
 ### In the library
 
 The diff of `mp_coro` against `main`, without the emulation:
 
 - **`task.h`:** the promise derives from `detail::frame_context_promise` and `detail::stop_promise` and gets a
-  variadic constructor that requires a `frame_context` among the parameters; the task's awaiter declares `await_stopped()`; the task gets `set_stop_token()`.
+  variadic constructor that requires a `frame_context` among the parameters; the task's awaiter declares
+  `await_stopped()`; the task gets `set_stop_token()`; `make_task` takes a `frame_context` (a default argument with
+  the language rule).
 - **New `frame_context.h`:** `frame_context` (one `std::pmr::memory_resource*`) and the promise mix-in that finds it
-  among the coroutine's parameters, allocates the frame from it, and records the resource in an 8-byte footer behind
-  the frame, so that `operator delete` needs no other state.
+  among the coroutine's parameters, allocates the frame from it, and records the resource in a pointer-sized footer
+  behind the frame, so that `operator delete` needs no other state.
 - **New `stop.h`:** the promise mix-in (stop token, `return_stopped()`, `await_transform` that passes the token on),
   the leaves and adaptors listed above, and `may_stop`.
 - **New `inplace_stop_token.h`:** `inplace_stop_source`, `inplace_stop_token`, `inplace_stop_callback` (C++26), until
@@ -229,16 +235,17 @@ The diff of `mp_coro` against `main`, without the emulation:
   `std::execution::function`, which are not promise-based coroutines.
 - **`std::execution::task` (C++26)** implements `unhandled_stopped()` and keeps working unchanged: the awaiter signal
   adds a protocol and removes none. It could adopt the new one by adding `return_stopped()` and a sender awaiter that
-  resumes and reports through `await_stopped()`; its `operator new` already sees the coroutine's arguments, so it
-  could recognize a `frame_context` among them and users would stop forwarding `allocator_arg_t`. What it cannot shed after C++26 is its
-  `Env` template parameter, which also carries the scheduler and the error types; P4089R1 argues that `Env` in the
-  type fragments task types. This experiment shows the frame allocator and the stop token do not need to be in the
-  type. The rest of a single-parameter task, a type-erased scheduler for affinity and `exception_ptr` as the error
+  resumes and reports through `await_stopped()`; its `operator new` already sees the coroutine's arguments, so it could
+  recognize a `frame_context` among them and users would stop forwarding `allocator_arg_t`. What it cannot shed after
+  C++26 is its `Env` template parameter, which also carries the scheduler and the error types; P4089R1 argues that `Env`
+  in the type fragments task types. This experiment shows the frame allocator and the stop token do not need to be in
+  the type. The rest of a single-parameter task, a type-erased scheduler for affinity and `exception_ptr` as the error
   channel, is what `std::execution::task`'s default environment already provides.
 
-`example/stdexec_interop.cpp` (stdexec 0.11.0 from ConanCenter, `conan create . -o "&:with_stdexec=True"`) shows a
-stop traveling through both kinds of task side by side, senders awaited in a task, the two task types awaiting each
-other, and `stdexec::when_all` stopping a task suspended in another thread when its sibling fails.
+`example/stdexec_interop.cpp` (stdexec 0.11.0 from ConanCenter: `-o "&:with_stdexec=True"`, with a Conan profile
+for the prototype, see [Building with the prototype](#building-with-the-prototype)) shows a stop traveling through
+both kinds of task side by side, senders awaited in a task, the two task types awaiting each other, and
+`stdexec::when_all` stopping, from another thread, a task suspended on this one when its sibling fails.
 
 **Open question: native algorithms or `std::execution`.** `mp_coro::when_all` and `mp_coro::when_any` are native
 algorithms: the operations are coroutines, and the group needs no sender adaptor. The alternative is to drop them and
@@ -285,22 +292,23 @@ TODO(results): filled in from the run on a quiet machine.
 
 ## Without compiler support: the emulation
 
-The library builds on any C++20 compiler. Two macros, from `mp-coro/bits/language_support.h`, select the language
-rules or the emulation: `MP_CORO_LANG_COROUTINE_CONTEXT` and `MP_CORO_LANG_AWAIT_STOPPED`. Both default to whether
-the compiler has `__builtin_current_coroutine_context`; `-D...=0` forces the emulation, and forcing `1` without the
-compiler support is an error. Every piece of the emulation is under `#if !MP_CORO_LANG_...` and marked
-`WORKAROUND(no compiler support)`, so removing it is a search.
+The library builds on any C++20 compiler. Two macros, from `mp-coro/bits/language_support.h`, select the language rules
+or the emulation: `MP_CORO_LANG_COROUTINE_CONTEXT` and `MP_CORO_LANG_AWAIT_STOPPED`. Both default to whether the
+compiler has `__builtin_current_coroutine_context`; `-D...=0` forces the emulation, and forcing `1` without the compiler
+support is an error. Every piece of the emulation is under `#if !MP_CORO_LANG_...` (or in the `#else` of `#if
+MP_CORO_LANG_...`) and marked `WORKAROUND(no compiler support)`, so removing it is a search.
 
-The examples show only the target form and are built only with the prototype. The test
-(`test/coroutine_context_test.cpp`) is built in both modes, and with the prototype also as
-`coroutine_context_test_emulated`, so both paths are checked on the same compiler; the benchmarks likewise have
-`_emulated` twins.
+The examples that use the rules show only the target form and are built only with the prototype (`concepts`,
+`generator` and `when_all` build everywhere). The test (`test/coroutine_context_test.cpp`) is built in both modes, and
+with the prototype also as `coroutine_context_test_emulated`, so both paths are checked on the same compiler, except
+the last row of the table below, which the prototype rejects at compile time; the benchmarks except `halo_check`
+likewise have `_emulated` twins.
 
 | Language rule | Emulation | What is lost |
 | --- | --- | --- |
 | `std::current_coroutine_context()` in a default argument | `f(x, co_await mp_coro::current_context)` at every call | clean call sites; a plain function that drops the context compiles (a task coroutine without the parameter still does not) |
 | the check of `await_stopped()` after every resumption | the promise's `await_transform` wraps every awaiter that may stop; the wrapper's `await_resume()` checks | only awaits that go through the library's promises are checked |
-| leaving the body, then `return_stopped()` | the wrapper calls `return_stopped()` and throws `stop_unwind`; the promise's `unhandled_exception()` recognizes it by its type | an exception per level, and `return_stopped()` runs before the destructors; a `catch (...)` in the body is entered (the coroutine still completes as stopped, unless the handler throws: then that exception is reported) |
+| leaving the body, then `return_stopped()` | the wrapper calls `return_stopped()` and throws `stop_unwind`; the promise's `unhandled_exception()` recognizes it by its type | an exception per level, and `return_stopped()` runs before the destructors; a `catch (...)` in the body is entered (the coroutine still completes as stopped, unless the body then throws: then that exception is reported) |
 | ill-formed without `return_stopped()` | a task's `await_resume()` throws `operation_stopped` in a coroutine type that does not ask `await_stopped()` | the compile error |
 
 TODO(results): the cost of the emulation, from the `_emulated` benchmarks.
@@ -319,18 +327,20 @@ set aside even before counting the ABI break that a new entry in the frame would
 - the destructors run when the owner destroys the frame, not at the moment of the stop.
 
 The choice rests on these differences in what the user can do, not on speed. Its emulation is kept in
-`bench/rejected_variant_a/` only as a column of the benchmarks. Comparing the speed of the two designs needs both
-implemented in a compiler from the same base and measured against the same unmodified compiler; the emulation of
-variant A measures library code standing in for a compiler.
+`bench/rejected_variant_a/` only as a column of the benchmarks; it measures library code standing in for a compiler.
+To compare the speed of the two designs, variant A is also implemented in Clang from the same base (branch
+`feature/coroutine-context-frame-hook` of `mpusz/llvm-project` and of `mpusz/mp-coro`), so both can be measured
+against the same unmodified compiler.
 
 ## The stop token
 
 The stop token is `inplace_stop_token` ([stoptoken.inplace], C++26): a token is one pointer to the nearest
-`inplace_stop_source` (the root's, or that of a group in between), and a stop callback is an intrusive list node inside the awaiting leaf, so neither a request nor
-a registration allocates and copying a token touches no reference count. `std::stop_token` would allocate the shared
-state in `std::stop_source` and pay an atomic increment and decrement for every copy. libstdc++ 15 and 16 and libc++
-23 do not ship `std::inplace_stop_token` yet, so `mp-coro/inplace_stop_token.h` implements it (the standard types are
-used when `__cpp_lib_senders` is defined). `test/inplace_stop_token_test.cpp` checks it, also under ThreadSanitizer.
+`inplace_stop_source` (the root's, or that of a group in between), and a stop callback is an intrusive list node inside
+the object that registers it (a leaf, a group or a sender operation), so neither a request nor a registration allocates
+and copying a token touches no reference count. `std::stop_token` would allocate the shared state in `std::stop_source`
+and pay an atomic increment and decrement for every copy. libstdc++ 15 and 16 and libc++ 23 do not ship
+`std::inplace_stop_token` yet, so `mp-coro/inplace_stop_token.h` implements it (the standard types are used when
+`__cpp_lib_senders` is defined). `test/inplace_stop_token_test.cpp` checks it; it was also run under ThreadSanitizer.
 
 A stop callback may complete an operation on the thread that requested the stop, inside `request_stop()`. Whoever
 owns the stop source must not let that completion destroy it while `request_stop()` still runs: `when_all` counts its
@@ -343,6 +353,40 @@ ASan found two pre-existing lifetime bugs in `mp_coro`, fixed on `main` before t
 
 - `sync_await` returned a reference into the frame it had just destroyed (`1827694`);
 - `make_task` and `when_all` kept a reference to a temporary awaitable in the coroutine frame (`b4c7d6f`).
+
+## Building with the prototype
+
+Build Clang from the `feature/coroutine-context` branch of `mpusz/llvm-project` (with `compiler-rt` for the
+sanitizers), then point a Conan profile at it:
+
+```ini
+[settings]
+arch=x86_64
+build_type=Release
+compiler=clang
+compiler.cppstd=23
+compiler.libcxx=libstdc++11
+compiler.version=24
+os=Linux
+
+[conf]
+tools.build:compiler_executables={"c": "<llvm-build>/bin/clang", "cpp": "<llvm-build>/bin/clang++"}
+tools.cmake.cmake_layout:build_folder_vars=["const.coro-context", "settings.compiler.cppstd"]
+```
+
+The last line keeps the build folder and the preset names apart from those of a released Clang 24. Then:
+
+```bash
+conan install . -pr <profile> -o "&:with_stdexec=True" -b missing
+cmake --preset conan-coro-context-23
+cmake --build --preset conan-coro-context-23-release
+ctest --preset conan-coro-context-23-release
+```
+
+The configure step must report `MP_CORO_COROUTINE_LANGUAGE_RULES - Success`; otherwise the examples that use the
+rules are not built. For AddressSanitizer and UndefinedBehaviorSanitizer, a second profile includes this one and adds
+`-fsanitize=address,undefined` to `tools.build:cxxflags`, `exelinkflags` and `sharedlinkflags`. `conan create` builds
+only the library unless it gets `-c user.mp-coro.build:all=True`.
 
 ## Files
 

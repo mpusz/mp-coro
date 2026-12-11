@@ -154,7 +154,7 @@ public:
 #if !MP_CORO_LANG_AWAIT_STOPPED
       using Aw = decltype(await_transform_hook(std::forward<A>(a), *this));
       if constexpr (may_stop<Aw>)
-        return checked<Aw>{await_transform_hook(std::forward<A>(a), *this), this};  // WORKAROUND
+        return checked<Aw>{await_transform_hook(std::forward<A>(a), *this), this};  // WORKAROUND(no compiler support)
       else
 #endif
         return await_transform_hook(std::forward<A>(a), *this);
@@ -162,7 +162,7 @@ public:
 #if !MP_CORO_LANG_AWAIT_STOPPED
       using Aw = decltype(get_awaiter(std::forward<A>(a)));
       if constexpr (may_stop<A>)
-        return checked<Aw>{get_awaiter(std::forward<A>(a)), this};  // WORKAROUND
+        return checked<Aw>{get_awaiter(std::forward<A>(a)), this};  // WORKAROUND(no compiler support)
       else
 #endif
         return std::forward<A>(a);
@@ -182,7 +182,7 @@ public:
 #if MP_CORO_LANG_AWAIT_STOPPED
     return awaiter{token_.stop_requested()};
 #else
-    return checked<awaiter>{awaiter{token_.stop_requested()}, this};  // WORKAROUND
+    return checked<awaiter>{awaiter{token_.stop_requested()}, this};  // WORKAROUND(no compiler support)
 #endif
   }
 

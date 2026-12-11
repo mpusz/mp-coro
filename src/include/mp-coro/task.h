@@ -170,6 +170,7 @@ template<awaitable A>
 task<remove_rvalue_reference_t<await_result_t<A>>> make_task(A&& awaitable,
                                                              frame_context ctx = current_coroutine_context())
 #else
+// WORKAROUND(no compiler support): no default argument, every caller passes the context
 template<awaitable A>
 task<remove_rvalue_reference_t<await_result_t<A>>> make_task(A&& awaitable, frame_context ctx)
 #endif
