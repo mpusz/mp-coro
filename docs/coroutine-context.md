@@ -67,12 +67,14 @@ compiler evaluates that default argument at the outermost call site.
   `std::current_coroutine_context()` in a function that is not a coroutine is ill-formed too: a plain function that
   returns a task takes the context as a parameter and passes it on. A root (`main`, a callback, a coroutine of
   another type) passes the context explicitly, as above; `frame_context{}` means `operator new`.
-- **Stopped is a third completion.** A coroutine that awaits something that completes as stopped leaves every scope
-  (the destructors run, no `catch` sees it, `catch (...)` included), its promise's `return_stopped()` runs, then
+- **Stopped is a third completion.** When an awaiter reports a stop (its `await_stopped()` returns `true` after the
+  resumption, see [Await time](#await-time-await_stopped-and-return_stopped)), the awaiting coroutine leaves every
+  scope (the destructors run, no `catch` sees it, `catch (...)` included), its promise's `return_stopped()` runs, then
   `final_suspend`. Its own awaiter then reports the stop to its parent, and so on up to the first adaptor that
   handles it.
-- **Nothing to write at the intermediate levels.** `middle` neither checks nor forwards anything; a stop that
-  reaches it unwinds it.
+- **Nothing to write at the intermediate levels.** `middle` does not test what `leaf` returned for a stop, nor
+  forward one: a stop from either `co_await leaf(...)` unwinds it as well. `co_await mp_coro::stop_if_requested` is
+  optional: it only makes `middle` itself a place where a requested stop takes effect, before it calls `leaf`.
 
 ### The library's algorithms
 
