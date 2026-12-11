@@ -128,9 +128,11 @@ a new entry in the frame would be:
   separate frame or adaptor above it can;
 - "stopped" as the outcome of one await, passed on as the body's own completion, is what D4471R0 gives an
   asynchronous function, and the awaiter signal has the same meaning;
-- the destructors run when the owner destroys the frame, not at the moment of the stop;
-- it is not cheaper: in a first measurement the generated form of the awaiter signal cancelled a chain at least as
-  fast (section D).
+- the destructors run when the owner destroys the frame, not at the moment of the stop.
+
+The choice rests on these differences in what the user can do, not on speed. Comparing the speed of the two needs
+both rules implemented in a compiler built from the same base; the emulations in section D measure library code
+standing in for the compiler, not the designs.
 
 ### What the emulation in this branch does and does not show
 
