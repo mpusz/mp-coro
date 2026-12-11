@@ -43,3 +43,5 @@ _build/
 # Conan
 *.pyc
 /test_package/build/
+
+CMakeUserPresets.json
