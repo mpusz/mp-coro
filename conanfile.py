@@ -41,8 +41,8 @@ class MPCoroConan(ConanFile):
     package_type = "header-library"
     settings = "os", "arch", "compiler", "build_type"
     options = {
-        # stdexec (std::execution reference implementation), for interoperation with senders;
-        # the library itself does not need it
+        # stdexec (std::execution reference implementation) for the experimental sender interoperation
+        # (`mp-coro/experimental/stdexec_interop.h`); the rest of the library does not need it
         "with_stdexec": [True, False],
     }
     default_options = {"with_stdexec": False}
@@ -50,6 +50,8 @@ class MPCoroConan(ConanFile):
         "cmake/*",
         "src/*",
         "example/*",
+        "bench/*",
+        "test/*",
         "CMakeLists.txt",
         "LICENSE.md",
     )

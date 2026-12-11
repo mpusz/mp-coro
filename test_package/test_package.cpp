@@ -21,22 +21,28 @@
 // SOFTWARE.
 
 
+#include <mp-coro/experimental/context_task.h>
 #include <mp-coro/sync_await.h>
 #include <mp-coro/task.h>
 #ifdef MP_CORO_TEST_STDEXEC
-#include <stdexec/execution.hpp>
+#include <mp-coro/experimental/stdexec_interop.h>
 #endif
 #include <iostream>
 
 mp_coro::task<int> answer() { co_return 42; }
 
+namespace ex = mp_coro::experimental;
+
+ex::task<int> experimental_answer(ex::frame_context) { co_return 42; }
+
 int main()
 {
   const int a = mp_coro::sync_await(answer());
-  int b = 42;
+  const int b = *experimental_answer({}).run_inline();
+  int c = 42;
 #ifdef MP_CORO_TEST_STDEXEC
-  b = std::get<0>(stdexec::sync_wait(stdexec::just(42)).value());
+  c = std::get<0>(stdexec::sync_wait(ex::as_sender(experimental_answer({}))).value());
 #endif
-  std::cout << "mp-coro: " << a << ' ' << b << '\n';
-  return a == 42 && b == 42 ? 0 : 1;
+  std::cout << "mp-coro: " << a << ' ' << b << ' ' << c << '\n';
+  return a == 42 && b == 42 && c == 42 ? 0 : 1;
 }

@@ -27,6 +27,9 @@ project(mp-coro-dev
 
 list(APPEND CMAKE_MODULE_PATH "${PROJECT_SOURCE_DIR}/cmake")
 
+# build, test and measure in the standard mode (-std=c++23), not with GNU extensions (-std=gnu++23)
+set(CMAKE_CXX_EXTENSIONS OFF)
+
 set(projectPrefix MP_CORO_)
 
 # make sure that the file is being used as an entry point
@@ -46,3 +49,10 @@ add_subdirectory(src)
 
 # add usage example
 add_subdirectory(example)
+
+# add micro-benchmarks
+add_subdirectory(bench)
+
+# add unit tests
+enable_testing()
+add_subdirectory(test)
