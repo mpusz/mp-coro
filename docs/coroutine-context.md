@@ -142,7 +142,11 @@ This is an ABI change, and its scope decides whether it is acceptable:
   `std::execution::task`, this means deciding before it ships in an implementation, or never.
 
 Open questions for that paper: how a root and a foreign coroutine name the context; whether the hidden parameter is
-part of the function type (it decides what `std::function<task<int>(int)>` stores); and mangling.
+part of the function type (it decides what `std::function<task<int>(int)>` stores); mangling; and what a plain
+function that returns the task type does. A declaration does not say whether the function is a coroutine, so the
+caller cannot tell whether to pass the context. Either such a function gets the hidden parameter too, and then its
+body needs a way to name it in order to pass it on, or it does not, and then a call can pass the context only where the
+definition is visible.
 
 ### Await time: `await_stopped()` and `return_stopped()`
 
@@ -331,6 +335,65 @@ The choice rests on these differences in what the user can do, not on speed. Its
 To compare the speed of the two designs, variant A is also implemented in Clang from the same base (branch
 `feature/coroutine-context-frame-hook` of `mpusz/llvm-project` and of `mpusz/mp-coro`), so both can be measured
 against the same unmodified compiler.
+
+## The alternative set aside: injecting the parameter by reflection
+
+Writing `frame_context ctx = std::current_coroutine_context()` in every coroutine is the cost
+[the implicit parameter](#a-later-step-an-implicit-context-parameter) removes. Reflection looks like a way to remove it
+without another language change, so this section assumes more than any reflection paper offers. C++26 reflection
+(P2996, P3096) reads declarations and cannot change them; token injection (P3294) adds new declarations and does not
+edit existing ones. Assume instead a metafunction that adds the whole parameter, default argument included, to a
+coroutine declaration before its first use, so that the user writes only:
+
+```cpp
+[[=mp_coro::with_context]] mp_coro::task<int> leaf(int x);   // becomes leaf(int x, frame_context = ...)
+```
+
+Even with that capability, it gives less than the implicit parameter, and it does not replace either language rule:
+
+- **It still needs `std::current_coroutine_context()`.** The injected default argument must name the caller's
+  context at the call site, and only the language rule does that. Reflection changes how the declaration is spelled,
+  not what it means.
+- **It keeps the limits of a default argument.** Default arguments do not survive a function pointer, `std::function`
+  or `std::invoke`, so there the user has to pass a parameter they never wrote. An error message and IDE signature
+  help also show `leaf(int, frame_context)` where the source shows `leaf(int)`. The implicit parameter is keyed on
+  the return type, so it reaches those calls too.
+- **Something must trigger the injection on every declaration.** Reflection acts on declarations, but whether a
+  coroutine takes a context is a property of its task type. It must therefore be asked for per declaration, as with
+  the annotation above. That is shorter than the parameter but still one token per coroutine, and a forgotten one
+  fails the promise's `static_assert` as a forgotten parameter does today. A hook on the task type, which would remove
+  the annotation as well, is discussed below.
+- **Every redeclaration must agree.** A declaration in a header and a definition in a source file must both get the
+  parameter, and the default argument may appear only once in a scope. A definition left without the annotation
+  declares a different overload, and the mistake shows up only as an undefined symbol at link time.
+
+A coroutine body needs no name for the injected parameter: `std::current_coroutine_context()` written directly in a
+coroutine body is that coroutine's context. The ABI is that of the explicit form: an ordinary parameter, added to each
+function that adopts it. Reflection therefore saves typing only; making the parameter disappear is the language's job.
+
+A hook on the task type would remove the per-declaration annotation too: an annotation on the class names a
+metafunction that the compiler calls for every function declared with that class as its return type. That is no
+longer reflection but a new language rule, and spelled out it runs into the following:
+
+- **A declaration does not say whether the function is a coroutine.** Only the body does. The hook would also change
+  a plain function that returns a task, such as `middle_twice` in `example/coroutine_context.cpp`, and that function
+  must pass the context on: `std::current_coroutine_context()` is ill-formed outside a coroutine, and the parameter
+  has no name the user could write. The hook would have to inject a name as well, an identifier in the user's scope
+  that the user never declared.
+- **It reaches generic code, the standard library's included.** Every function that returns `task<int>` includes the
+  instantiations of templates: `std::function<task<int>(int)>::operator()`, or `T f()` with a task for `T`. A
+  template's signature would then depend on its argument, and code whose author knows nothing of the task type gets a
+  parameter.
+- **The annotation may not be visible at a declaration.** A function may be declared to return `task<int>` where only
+  a forward declaration of `task` is visible. Two translation units could then see two signatures of one function,
+  with no diagnostic. A new rule would be needed: a class with such a hook is complete at every declaration of a
+  function that returns it.
+- **Overrides stop matching.** A virtual function declared where the hook was not visible and its override declared
+  where it was have different parameter lists.
+
+Restricted enough to work, the hook is [the implicit parameter](#a-later-step-an-implicit-context-parameter) and has
+to answer the same questions (ABI, the function type, mangling). Its rule would be written by each library instead of
+by the standard, so a library could change the signatures of functions it did not write.
 
 ## The stop token
 
