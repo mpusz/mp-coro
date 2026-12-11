@@ -29,8 +29,10 @@
 #include <atomic>
 #include <coroutine>
 #include <cstdint>
+#include <functional>
 #include <ranges>
 #include <tuple>
+#include <type_traits>
 #include <vector>
 
 namespace mp_coro {
@@ -92,7 +94,11 @@ decltype(auto) make_all_results(T&& container)
       // in case of `void` check for exception and do not return any result
       for (auto& task : container) task.get();
     } else {
-      std::vector<typename std::ranges::range_value_t<T>::value_type> result;
+      // the awaited results of an lvalue range are references, which a vector stores as `std::reference_wrapper`
+      using value_type = typename std::ranges::range_value_t<T>::value_type;
+      std::vector<std::conditional_t<std::is_reference_v<value_type>,
+                                     std::reference_wrapper<std::remove_reference_t<value_type>>, value_type>>
+        result;
       result.reserve(size(container));
       for (auto&& task : std::forward<T>(container)) result.emplace_back(std::forward<decltype(task)>(task).get());
       return result;
@@ -175,11 +181,14 @@ template<std::ranges::range R>
 awaitable auto when_all(R&& awaitables)
 {
   TRACE_FUNC();
-  std::vector<detail::synchronized_task<detail::when_all_sync, await_result_t<std::ranges::range_value_t<R>>>> tasks;
+  // the elements of a range passed as an rvalue are moved into the operations, those of an lvalue range are awaited
+  // as lvalues
+  using element = std::conditional_t<std::is_lvalue_reference_v<R>, std::ranges::range_reference_t<R>,
+                                     std::ranges::range_value_t<R>&&>;
+  std::vector<decltype(detail::make_synchronized_task<detail::when_all_sync>(std::declval<element>()))> tasks;
   tasks.reserve(size(awaitables));
-  for (auto&& awaitable : std::forward<R>(awaitables))
-    tasks.emplace_back(
-      detail::make_synchronized_task<detail::when_all_sync>(std::forward<decltype(awaitable)>(awaitable)));
+  for (auto&& awaitable : awaitables)
+    tasks.emplace_back(detail::make_synchronized_task<detail::when_all_sync>(static_cast<element>(awaitable)));
   return detail::when_all_awaitable(std::move(tasks));
 }
 
