@@ -236,7 +236,7 @@ take part in is said in each row.
 | An old coroutine awaits a task that cannot stop | as any awaitable: a value or an exception | |
 | An old coroutine awaits a task that may stop | ill-formed (no `return_stopped()`), not a stop lost at run time. It awaits `stopped_as_optional(t)`, which cannot stop, or, if its promise has `unhandled_stopped()`, the task's sender: `co_await as_sender(t)` | `test/coroutine_context_test.cpp`, `example/stdexec_interop.cpp` |
 | An old coroutine whose promise has `get_env()` awaits a task | the task takes its stop token: an `inplace_stop_token` as is, another token type (`std::stop_token`, stdexec's) through a forwarding `inplace_stop_source` | `a_task_reads_the_stop_token_of_another_coroutine_type` |
-| An old coroutine without `get_env()` awaits a task | the task gets no stop token and is never asked to stop; it may still complete as stopped by itself (see the row above) | |
+| An old coroutine without `get_env()` awaits a task | the task gets no stop token and is never asked to stop. It may still complete as stopped by itself (a leaf decides to stop), so awaiting it is ill-formed as in the case of a task that may stop | |
 | A task awaits an old awaitable | as today: `await_suspend` may take `std::coroutine_handle<>`; a value or an exception comes back | `example/stdexec_interop.cpp` (`task_awaiting_std_task`) |
 | A task awaits an awaitable that reads the environment | it gets the task's stop token and allocator, by the protocol of `std::execution`; it need not know `mp_coro` | `a_standard_awaiter_reads_the_stop_token_of_a_task` |
 | A task awaits an old awaitable that cannot be reached by a stop | it is not cancelled; a requested stop takes effect at the task's next cancellation point | |
