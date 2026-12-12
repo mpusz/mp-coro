@@ -25,6 +25,13 @@
 // `as_sender`): the same scenarios, the same outcomes. Then the environment of a pipeline: a task takes its allocator
 // and its stop token from the senders around it, and passes them on to the senders it awaits. Needs stdexec.
 
+#if defined(__GNUC__) && !defined(__clang__)
+// GCC reports stdexec::task's sized `operator delete` as mismatched with its `operator new`, and an overflow in the
+// type-erased scheduler that stdexec::task holds (false positives in stdexec)
+#pragma GCC diagnostic ignored "-Wmismatched-new-delete"
+#pragma GCC diagnostic ignored "-Wstringop-overflow"
+#endif
+
 #include <exec/when_any.hpp>
 #include <mp-coro/experimental/stdexec.h>
 #include <mp-coro/inplace_stop_token.h>
@@ -606,6 +613,53 @@ void a_sender_that_cannot_stop_needs_no_stop_hook()
   p.h.destroy();
 }
 
+// The cancellation point as a sender: the same check in a pipeline, in the library's task and in std::execution's.
+task<int> passes_a_stop_point(int* reached, CALLER_CONTEXT)
+{
+  co_await mp_coro::experimental::stop_point;
+  ++*reached;
+  co_return 1;
+}
+
+stdexec::task<int> std_passes_a_stop_point(int* reached)
+{
+  co_await mp_coro::experimental::stop_point;
+  ++*reached;
+  co_return 1;
+}
+
+static_assert(mp_coro::may_stop<mp_coro::experimental::sender_awaiter<mp_coro::experimental::stop_point_t>>);
+
+void stop_point_stops_only_after_a_request()
+{
+  using mp_coro::experimental::stop_point;
+  const auto with_token = [](auto&& sndr, stdexec::inplace_stop_token token) {
+    return stdexec::sync_wait(
+      stdexec::write_env(std::forward<decltype(sndr)>(sndr), stdexec::prop{stdexec::get_stop_token, token}));
+  };
+  stdexec::inplace_stop_source src;
+
+  // in a pipeline
+  CHECK(with_token(stop_point | stdexec::then([] { return 1; }), src.get_token()));
+  int reached = 0;
+  CHECK(with_token(as_sender(passes_a_stop_point(&reached, frame_context{})), src.get_token()));
+  CHECK(with_token(std_passes_a_stop_point(&reached), src.get_token()));
+  CHECK(reached == 2);
+
+  src.request_stop();
+  CHECK(!with_token(stop_point | stdexec::then([] { return 1; }), src.get_token()));
+  CHECK(!with_token(as_sender(passes_a_stop_point(&reached, frame_context{})), src.get_token()));  // unwinds
+  CHECK(!with_token(std_passes_a_stop_point(&reached), src.get_token()));  // `unhandled_stopped()`
+  CHECK(reached == 2);
+
+  // the library's root passes its own stop token to the awaited sender
+  mp_coro::inplace_stop_source ours;
+  CHECK(mp_coro::sync_await(passes_a_stop_point(&reached, frame_context{}), ours.get_token()) == 1);
+  ours.request_stop();
+  CHECK(!mp_coro::sync_await(passes_a_stop_point(&reached, frame_context{}), ours.get_token()));
+  CHECK(reached == 3);
+}
+
 }  // namespace
 
 int main()
@@ -629,5 +683,6 @@ int main()
   sync_wait_gives_the_same_result();
   std_spawn_with_a_scope_behaves_the_same();
   let_value_creates_the_task_from_the_pipeline_allocator();
+  stop_point_stops_only_after_a_request();
   std::puts("stdexec_interop_test: all passed");
 }

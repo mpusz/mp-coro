@@ -458,6 +458,11 @@ Nothing in this subsection is proposed; it is how this library uses the interfac
   `operator new`, and any other allocator a `memory_resource` that allocates through it, owned by the operation. The
   completion frame comes from the same memory. Ian Petersen's draft D4471R0, as we read it, also allocates at
   `connect`, but only for functions returning `std::execution::function`, which are not promise-based coroutines.
+- **The cancellation point as a sender** (`experimental::stop_point`). In `start()` it reads `get_stop_token` from
+  the receiver's environment and completes with `set_stopped()` if a stop was requested, `set_value()` otherwise. In
+  a pipeline it stops what follows; awaited in an `mp_coro::task` it unwinds the task; awaited in a
+  `std::execution::task` it calls `unhandled_stopped()`, as any stopped sender does there
+  (`stop_point_stops_only_after_a_request`).
 - **stdexec's own queries.** stdexec 0.11 has its own `get_stop_token` and `get_allocator` tags; the task's
   environment answers them too, and the task reads the stop token of a coroutine whose environment answers only
   stdexec's (`exec::task`'s), so that each library's coroutines and awaiters work with the other's. With a standard
@@ -606,7 +611,11 @@ between the task and the adaptor, and `as_awaitable` resumes the awaiting corout
 by symmetric transfer. A first run on an unquiet machine (WSL, one round) put it at about 18 ns per operation:
 `group_bench`, 16 operations, 330 ns native against 616 ns through `stdexec::when_all`. For operations that do I/O
 that is noise; for fine-grained work it is up to twice the time. `bench/interface_bench.cpp` measures each row of
-the table; the numbers go to [Measurements](#measurements).
+the table; the numbers go to [Measurements](#measurements). Its first run, on the same machine, with the prototype:
+the standard path takes 2 to 3.5 times as long for the fine-grained rows (`stopped_as_optional` of a value 10 ns
+against 34 ns, the sync root 24 ns against 69 ns, `spawn` 16 ns against 46 ns), and within 10% for a task created
+in `connect` (71 ns against 76 ns), where the allocation dominates. Reading the stop token costs about 3 ns through
+`read_env`; the native read folds away entirely.
 
 **`mp_coro` only, not proposed:** `until_stopped` (a stand-in for pending I/O in tests and examples), the
 answers to stdexec's own query tags, the resource footer behind the frame, and the native groups themselves (see the

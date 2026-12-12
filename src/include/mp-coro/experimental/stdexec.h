@@ -483,6 +483,35 @@ template<typename F>
   return task_factory_sender<std::decay_t<F>>(std::forward<F>(factory));
 }
 
+/// A cancellation point as a sender: completes with `set_stopped()` if a stop has been requested through the
+/// receiver's environment (`get_stop_token`), and with `set_value()` otherwise. Usable in a pipeline and awaited in
+/// any coroutine: in one with `return_stopped()` it unwinds it, in one with `unhandled_stopped()` it does what any
+/// stopped sender does there. `stop_if_requested` is the same check as an awaitable of the library.
+struct stop_point_t {
+  using sender_concept = stdexec::sender_t;
+  using completion_signatures = stdexec::completion_signatures<stdexec::set_value_t(), stdexec::set_stopped_t()>;
+
+  template<typename Rcvr>
+  struct operation {
+    Rcvr rcvr;
+    void start() & noexcept
+    {
+      if (stdexec::get_stop_token(stdexec::get_env(rcvr)).stop_requested())
+        stdexec::set_stopped(std::move(rcvr));
+      else
+        stdexec::set_value(std::move(rcvr));
+    }
+  };
+
+  template<stdexec::receiver Rcvr>
+  [[nodiscard]] operation<Rcvr> connect(Rcvr rcvr) const noexcept(std::is_nothrow_move_constructible_v<Rcvr>)
+  {
+    return {std::move(rcvr)};
+  }
+};
+
+inline constexpr stop_point_t stop_point{};
+
 }  // namespace mp_coro::experimental
 
 namespace mp_coro::detail {
