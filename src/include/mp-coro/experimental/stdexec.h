@@ -267,7 +267,7 @@ struct root_result {
 /// operation state, which may destroy this frame.
 class [[nodiscard]] sender_root {
 public:
-  struct promise_type : mp_coro::detail::stop_promise, mp_coro::detail::frame_context_promise {
+  struct promise_type : mp_coro::detail::stop_promise, mp_coro::frame_context_promise {
     void (*complete)(void*) noexcept = nullptr;
     void* operation = nullptr;
 

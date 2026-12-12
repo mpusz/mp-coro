@@ -44,19 +44,19 @@ public:
   struct promise_type :
       private detail::noncopyable,
       detail::task_promise_storage<T>,
-      detail::frame_context_promise,
+      frame_context_promise,
       detail::stop_promise {
     std::coroutine_handle<> continuation = std::noop_coroutine();
 
     template<typename... Args>
-    explicit promise_type(const Args&... args) noexcept : detail::frame_context_promise(args...)
+    explicit promise_type(const Args&... args) noexcept : frame_context_promise(args...)
     {
       set_frame_resource(context().resource);  // `get_allocator` of the environment
     }
 
     using detail::stop_promise::await_transform;
 #if !MP_CORO_LANG_COROUTINE_CONTEXT
-    using detail::frame_context_promise::await_transform;  // WORKAROUND(no compiler support)
+    using frame_context_promise::await_transform;  // WORKAROUND(no compiler support)
 #endif
 #if !MP_CORO_LANG_AWAIT_STOPPED
     // WORKAROUND(no compiler support): the body was left by `stop_unwind`: complete as stopped, store nothing

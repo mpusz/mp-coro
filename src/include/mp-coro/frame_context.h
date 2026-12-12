@@ -101,8 +101,11 @@ template<typename First, typename... Rest>
     return find_frame_context(rest...);
 }
 
-/// Promise mix-in: the frame comes from the coroutine's `frame_context` parameter, if it has one, and
-/// `context()` is what the coroutines it creates inherit.
+}  // namespace detail
+
+/// Promise mix-in for a coroutine type that adopts the creation-time context: the frame comes from the coroutine's
+/// `frame_context` parameter, and `context()` is what the coroutines it creates inherit. Public, like
+/// `std::execution::with_awaitable_senders`: what any coroutine framework needs for this is mechanical.
 class frame_context_promise {
   frame_context ctx_;
 
@@ -118,9 +121,9 @@ class frame_context_promise {
   }
 public:
   template<typename... Args>
-  explicit frame_context_promise(const Args&... args) noexcept : ctx_(find_frame_context(args...))
+  explicit frame_context_promise(const Args&... args) noexcept : ctx_(detail::find_frame_context(args...))
   {
-    static_assert(has_frame_context<Args...>,
+    static_assert(detail::has_frame_context<Args...>,
                   "a coroutine of this task type needs a `frame_context` parameter, e.g. "
                   "`frame_context ctx = current_coroutine_context()`");
   }
@@ -128,20 +131,20 @@ public:
   template<typename... Args>
   [[nodiscard]] static void* operator new(std::size_t size, const Args&... args)
   {
-    std::pmr::memory_resource* const r = find_frame_context(args...).resource;
-    const std::size_t total = frame_footer_offset(size) + sizeof(r);
-    void* const p = r ? r->allocate(total, frame_alignment) : allocate_default(total);
-    std::memcpy(static_cast<char*>(p) + frame_footer_offset(size), &r, sizeof(r));
+    std::pmr::memory_resource* const r = detail::find_frame_context(args...).resource;
+    const std::size_t total = detail::frame_footer_offset(size) + sizeof(r);
+    void* const p = r ? r->allocate(total, detail::frame_alignment) : allocate_default(total);
+    std::memcpy(static_cast<char*>(p) + detail::frame_footer_offset(size), &r, sizeof(r));
     return p;
   }
 
   static void operator delete(void* p, std::size_t size) noexcept
   {
     std::pmr::memory_resource* r = nullptr;
-    std::memcpy(&r, static_cast<const char*>(p) + frame_footer_offset(size), sizeof(r));
-    const std::size_t total = frame_footer_offset(size) + sizeof(r);
+    std::memcpy(&r, static_cast<const char*>(p) + detail::frame_footer_offset(size), sizeof(r));
+    const std::size_t total = detail::frame_footer_offset(size) + sizeof(r);
     if (r)
-      r->deallocate(p, total, frame_alignment);
+      r->deallocate(p, total, detail::frame_alignment);
     else
       ::operator delete(p, total);
   }
@@ -163,7 +166,5 @@ public:
   }
 #endif
 };
-
-}  // namespace detail
 
 }  // namespace mp_coro

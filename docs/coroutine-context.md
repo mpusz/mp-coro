@@ -190,7 +190,7 @@ and the stop is lost; wording question 12 asks whether it should call `std::term
 
 The diff of `mp_coro` against `main`, without the emulation:
 
-- **`task.h`:** the promise derives from `detail::frame_context_promise` and `detail::stop_promise` and gets a
+- **`task.h`:** the promise derives from `frame_context_promise` and `detail::stop_promise` and gets a
   variadic constructor that requires a `frame_context` among the parameters; the task's awaiter declares
   `await_stopped()` and reads the awaiting coroutine's stop token from its environment; `make_task` takes a
   `frame_context` (a default argument with the language rule).
@@ -222,9 +222,29 @@ The diff of `mp_coro` against `main`, without the emulation:
 - The protocols of `std::execution` stay: `unhandled_stopped()`, `as_awaitable`, `allocator_arg_t`. The await-time
   environment is the one of `std::execution` (`get_env`, `get_stop_token`, `get_allocator`); with a standard library
   that ships them, `mp-coro/env.h` only names the `std::` entities, so no call is ambiguous.
-- A coroutine type that adopts nothing still works with the new one. It creates a `mp_coro::task` by passing a
-  `frame_context` explicitly, and awaits one that may stop through `stopped_as_optional`; awaiting it directly is a
-  compile error, not a lost stop.
+- A coroutine type that adopts nothing still works with one that does; see the next section.
+
+### Meeting a coroutine type that adopts nothing
+
+Here "an old coroutine" is one of a type whose promise has none of `context()`, `return_stopped()` and `get_env()`,
+and "an old awaitable" one whose awaiter reads nothing from the awaiting promise. Both keep working; what they do not
+take part in is said in each row.
+
+| Case | What happens | Tested in |
+| --- | --- | --- |
+| An old coroutine creates a task | `std::current_coroutine_context()` is ill-formed there (no `context()`), so it passes the context explicitly: `f(x, frame_context{})` for `operator new`, or `frame_context{&r}` | `example/stdexec_interop.cpp` (`std_task_awaiting_task`) |
+| An old coroutine awaits a task that cannot stop | as any awaitable: a value or an exception | |
+| An old coroutine awaits a task that may stop | ill-formed (no `return_stopped()`), not a stop lost at run time. It awaits `stopped_as_optional(t)`, which cannot stop, or, if its promise has `unhandled_stopped()`, the task's sender: `co_await as_sender(t)` | `test/coroutine_context_test.cpp`, `example/stdexec_interop.cpp` |
+| An old coroutine whose promise has `get_env()` awaits a task | the task takes its stop token: an `inplace_stop_token` as is, another token type (`std::stop_token`, stdexec's) through a forwarding `inplace_stop_source` | `a_task_reads_the_stop_token_of_another_coroutine_type` |
+| An old coroutine without `get_env()` awaits a task | the task gets no stop token and is never asked to stop; it may still complete as stopped by itself (see the row above) | |
+| A task awaits an old awaitable | as today: `await_suspend` may take `std::coroutine_handle<>`; a value or an exception comes back | `example/stdexec_interop.cpp` (`task_awaiting_std_task`) |
+| A task awaits an awaitable that reads the environment | it gets the task's stop token and allocator, by the protocol of `std::execution`; it need not know `mp_coro` | `a_standard_awaiter_reads_the_stop_token_of_a_task` |
+| A task awaits an old awaitable that cannot be reached by a stop | it is not cancelled; a requested stop takes effect at the task's next cancellation point | |
+| A task creates a coroutine of an old type | the old type allocates its frame as before; the context reaches it only through the old type's own channel (`allocator_arg_t` with an allocator built from `context()`'s resource) | |
+| An old awaitable reports a cancellation in its own way (an `error_code`, an exception) | a value or an exception for the task, as before; turning it into a stop is the awaitable's or the user's choice | |
+
+In the emulation (no compiler support) the third row is a run-time error instead: the task's `await_resume()` throws
+`operation_stopped` in a coroutine type that does not ask `await_stopped()`.
 
 ### What a coroutine framework adds
 
@@ -232,7 +252,7 @@ The rows are independent; a framework takes the ones it needs.
 
 | To | Its promise adds | Its task's awaiter adds |
 | --- | --- | --- |
-| allocate its frames from the caller's context | a constructor or `operator new` that finds the `frame_context` among the parameters, and an `operator delete` that reads the footer: the mix-in `detail::frame_context_promise`, reusable as is | |
+| allocate its frames from the caller's context | a constructor or `operator new` that finds the `frame_context` among the parameters, and an `operator delete` that reads the footer: the mix-in `mp_coro::frame_context_promise`, reusable as is | |
 | pass its context on to the coroutines it creates | `context()` | |
 | give a stop token to what it awaits | `get_env()` answering `get_stop_token` (and `get_allocator`), as `std::execution::task`'s promise already does | |
 | be cancelled by whoever awaits it | | an `await_suspend` that takes `std::coroutine_handle<P>` instead of `std::coroutine_handle<>`, reads `get_stop_token(get_env(h.promise()))` and hands the token to its own promise |
@@ -243,6 +263,22 @@ an `await_suspend` that became a template with three lines that hand the token o
 (`git diff main -- src/include/mp-coro/task.h`). The rest of the branch is new library (the stop token types until
 the standard library ships them, the leaves and adaptors, the group semantics of `when_all` and `when_any`), not
 adaptation. A user's coroutine changes by one parameter in its declaration, and its call sites do not change.
+
+### What the standard library would offer to frameworks
+
+The language rules need no library type: `std::current_coroutine_context()` yields `promise.context()` converted to
+the parameter's type, whatever both are. Two frameworks pass a context to each other only if they agree on its type,
+though, so the proposal needs a vocabulary type, and may offer a mix-in for the mechanical part:
+
+- **`frame_context`, proposed.** One `std::pmr::memory_resource*` in this experiment; whether it should also carry
+  other creation-time state is open. Without a common type each framework's context converts only to its own.
+- **`frame_context_promise`, a candidate for a separate, library-only proposal.** It finds the parameter, allocates
+  the frame with the resource in a footer, and gives `context()`; every framework would write it the same way. The
+  precedent is `std::execution::with_awaitable_senders`, a public base class for authors of promise types. In
+  `mp_coro` it is public for this reason; the footer is an implementation detail it would not specify.
+- **The stop part of the promise (`detail::stop_promise`), not proposed.** It is a stop token, a flag and `get_env()`:
+  the standard part is the protocol (`get_env`, `return_stopped()`, `await_stopped()`), and each framework stores the
+  token of its own type. It stays in `detail`.
 
 ## Integration with `std::execution`
 
@@ -287,12 +323,28 @@ same scenarios (values, a failure, a stop from inside, a stop from another threa
 `std::execution::task` cannot drop what C++26 ships, so this is what it, or a coroutine type designed for
 `std::execution` after it, gains by adopting the two rules.
 
+**Nothing in C++26 has to change first.** Every step `std::execution::task` would take is an addition, possible in
+a later standard (or as a defect report), and code written against C++26 keeps its meaning:
+
+- `context()` in the promise, so that the coroutines it creates get its context.
+- Its `operator new` recognizes a `frame_context` parameter as it recognizes `allocator_arg_t` today. That changes
+  only functions that declare the parameter, and none does yet. A coroutine that declares both needs a rule (one
+  wins, or ill-formed).
+- `get_allocator` of its environment must answer with the memory its frame came from, so that the senders it awaits
+  allocate there too. Its `allocator_type` comes from `Env` and is `std::allocator<std::byte>` by default, which
+  cannot express a `memory_resource`. Either the environment answers from the context when there is one (a
+  `std::pmr::polymorphic_allocator` then, a different type from `allocator_type`), or the full gain needs an `Env`
+  with a polymorphic allocator. This is the one design question of the adoption.
+- `return_stopped()` in the promise and `await_stopped()` in its awaiter; `unhandled_stopped()` stays, for the
+  awaiters that call it (`as_awaitable` of a sender).
+
 **Shorter, for the user.**
 
 - No `std::allocator_arg_t, Alloc` pair in every signature and at every call: one parameter in the declaration and
   nothing at the call site. Its `operator new` already sees the coroutine's arguments, so it can recognize a
-  `frame_context` among them. A chain that drops the context does not compile; today an omitted `allocator_arg_t`
-  silently gives the default allocator.
+  `frame_context` among them. In a task type designed with the rule, a chain that drops the context does not compile;
+  today an omitted `allocator_arg_t` silently gives the default allocator. `std::execution::task` cannot give that
+  guarantee, since its coroutines without the parameter must keep compiling (see below).
 - Neither the frame allocator nor the stop token in the type. The `Env` template parameter stays, because it also
   carries the scheduler and the error types; P4089R1 argues that `Env` in the type fragments task types. The rest of a
   single-parameter task, a type-erased scheduler for affinity and `exception_ptr` as the error channel, is what the
