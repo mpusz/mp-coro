@@ -214,7 +214,10 @@ The diff of `mp_coro` against `main`, without the emulation:
 - The compiler asks for the new members only where they are declared: `await_stopped()` on an awaiter,
   `return_stopped()` and `context()` on a promise. A program that declares none of them gets the same code as today.
   An awaiter that already has a member named `await_stopped` for another purpose would change meaning; the `await_`
-  prefix belongs to the protocol, as `await_ready` does. A promise with an unrelated `context()` is asked for it only
+  prefix belongs to the protocol, as `await_ready` does. Likewise a promise that already has a member named
+  `return_stopped` for another purpose: the updated `as_awaitable` would take the new branch for it, and the
+  sender's stop would call that member; `return_` is the prefix of the protocol's `return_value` and
+  `return_void`. A promise with an unrelated `context()` is asked for it only
   where `std::current_coroutine_context()` is evaluated, which no existing code does, and a result that does not
   convert to the parameter's type is diagnosed.
 - No ABI change: the frame layout, `std::coroutine_handle` and every existing signature stay. A function that adopts
@@ -296,14 +299,17 @@ though, so the proposal needs a vocabulary type, and may offer a mix-in for the 
   continuation instead of calling `unhandled_stopped()`, and the class gets a stopped flag and `await_stopped()`,
   both only when `Promise` has `return_stopped()`. The cases of `as_awaitable` do not change. The exposition-only
   concept `awaitable-sender`, which requires `unhandled_stopped()`, is defined in [exec.coro.util] but no longer
-  used there, so nothing else requires the old hook.
+  used there: P3941R4 (Scheduler Affinity) rewrote the cases of `as_awaitable` without it, so nothing else requires
+  the old hook.
 - **In that branch, a sender that cannot stop costs nothing.** When the sender's completion signatures in the
   awaiting promise's environment have no `set_stopped_t()`, the sender-awaitable's `await_stopped()` is a `static
   constexpr` `false`, and no check is generated.
-- **Why not `get_await_completion_adaptor`.** The draft already lets an environment adapt a sender before it is
-  awaited ([exec.get.await.adapt]). An adaptor can turn a stop into a value (as `stopped_as_optional` does), but the
-  coroutine then sees a value; making it unwind as stopped needs the promise to know, which is what
-  `return_stopped()` is.
+- **Why not `get_await_completion_adaptor`.** P3570R2 added this query ([exec.get.await.adapt]): `as_awaitable`
+  asks the sender's own attributes, `get_env(sndr)`, for an adaptor and applies it before awaiting, so that a sender
+  with several value completions can say how it becomes awaitable (for example as an `optional` or a `variant`).
+  An adaptor can also turn a stop into a value (as `stopped_as_optional` does), but the coroutine then sees a value,
+  and it is the sender that chooses, not the awaiting coroutine. Making the coroutine unwind as stopped needs the
+  promise to know, which is what `return_stopped()` is.
 - **In `mp_coro`**, which cannot change stdexec's `as_awaitable`, `experimental::sender_awaiter` is the new branch,
   reached through the promise's `await_transform`, and it implements both points. The awaiter's environment is the
   task's:
@@ -359,6 +365,14 @@ a later standard (or as a defect report), and code written against C++26 keeps i
 - `return_stopped()` in the promise and `await_stopped()` in its awaiter. With the updated `as_awaitable`, the
   senders it awaits then take the new branch by themselves; `unhandled_stopped()` stays, for awaiters outside the
   standard library that call it.
+- **This changes behavior, not compilation.** The code of its users keeps compiling, but a stop looks different.
+  Today a stopped `std::execution::task` is never resumed: `unhandled_stopped()` completes its receiver, and the
+  locals are destroyed later, when the owner of the frame destroys it. After the adoption the coroutine is resumed
+  and unwinds itself: the locals' destructors run at once, on the thread that completed the sender with
+  `set_stopped()`, before the task's own receiver is completed. For most code that is an improvement (a lock or a
+  connection is released before the parent continues), but a destructor that assumed it runs on the owner's thread,
+  or after the parent has continued, would see the difference. The paper has to name it as the one behavioral
+  change of the adoption.
 
 **Shorter, for the user.**
 
