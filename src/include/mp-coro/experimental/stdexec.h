@@ -33,13 +33,25 @@
 //     (`exec::task`'s), so that each library's coroutines and awaiters work with the other's.
 //   - A task as a sender (`as_sender`): it completes with the value, `set_error(std::exception_ptr)` or
 //     `set_stopped()`; a stop requested by the receiver's environment reaches the task through its stop token.
+//   - The receiver's allocator. A frame exists before anything awaits it, so a task created first cannot take its
+//     allocator from a receiver. `as_sender(factory)` creates the task in `connect`, from the receiver's allocator:
+//     `factory(frame_context{...})`. Inside, the environment answers `get_allocator` with the same allocator, so the
+//     senders and tasks created there allocate from it too.
 
+#include <mp-coro/bits/type_traits.h>
+#include <mp-coro/frame_context.h>
 #include <mp-coro/stop.h>
 #include <mp-coro/task.h>
 #include <stdexec/execution.hpp>
 #include <atomic>
+#include <cassert>
+#include <concepts>
 #include <coroutine>
+#include <cstddef>
 #include <exception>
+#include <functional>
+#include <memory>
+#include <memory_resource>
 #include <optional>
 #include <thread>
 #include <tuple>
@@ -77,12 +89,89 @@ struct single_value<std::variant<std::tuple<T, U, Us...>>> {  // several values 
   using type = std::tuple<T, U, Us...>;
 };
 
-/// The environment a task gives to the senders it awaits. The task has no scheduler of its own, so it reports the
-/// inline scheduler (`std::execution::task` requires one to be awaited).
-struct awaiting_env {
-  inplace_stop_token token;
-  [[nodiscard]] inplace_stop_token query(stdexec::get_stop_token_t) const noexcept { return token; }
+/// The environment a task gives to the senders it awaits: its own (the stop token and the allocator its frame came
+/// from). The task has no scheduler of its own, so it reports the inline scheduler (`std::execution::task` requires
+/// one to be awaited).
+struct awaiting_env : mp_coro::detail::promise_env {
+  using promise_env::query;
   [[nodiscard]] stdexec::inline_scheduler query(stdexec::get_start_scheduler_t) const noexcept { return {}; }
+};
+
+/// A memory resource that allocates through an allocator that is not a `std::pmr::polymorphic_allocator`. Frames need
+/// no stronger alignment than `std::max_align_t`. For allocators whose pointer is a raw pointer.
+template<typename Alloc>
+class allocator_resource final : public std::pmr::memory_resource {
+  using unit = std::max_align_t;
+  using unit_allocator = typename std::allocator_traits<Alloc>::template rebind_alloc<unit>;
+  unit_allocator alloc_;
+
+  static std::size_t units(std::size_t bytes) noexcept { return (bytes + sizeof(unit) - 1) / sizeof(unit); }
+  void* do_allocate(std::size_t bytes, [[maybe_unused]] std::size_t alignment) override
+  {
+    assert(alignment <= alignof(unit));
+    return std::allocator_traits<unit_allocator>::allocate(alloc_, units(bytes));
+  }
+  void do_deallocate(void* p, std::size_t bytes, std::size_t) override
+  {
+    std::allocator_traits<unit_allocator>::deallocate(alloc_, static_cast<unit*>(p), units(bytes));
+  }
+  [[nodiscard]] bool do_is_equal(const std::pmr::memory_resource& other) const noexcept override
+  {
+    return this == &other;
+  }
+
+public:
+  explicit allocator_resource(const Alloc& alloc) : alloc_(alloc) {}
+};
+
+template<typename Env>
+struct env_allocator {
+  using type = void;  // the environment has no allocator
+};
+template<typename Env>
+  requires requires(const Env& env) { stdexec::get_allocator(env); }
+struct env_allocator<Env> {
+  using type = std::remove_cvref_t<decltype(stdexec::get_allocator(std::declval<const Env&>()))>;
+};
+
+/// The memory resource of the frames an operation creates in `connect`, from the receiver's allocator: for any
+/// allocator, a resource that allocates through it.
+template<typename Alloc>
+class frame_resource {
+  allocator_resource<Alloc> resource_;
+public:
+  template<typename Env>
+  explicit frame_resource(const Env& env) : resource_(stdexec::get_allocator(env))
+  {
+  }
+  frame_resource(frame_resource&&) = delete;
+  [[nodiscard]] std::pmr::memory_resource* get() noexcept { return &resource_; }
+};
+// no allocator: `operator new`
+template<>
+class frame_resource<void> {
+public:
+  template<typename Env>
+  explicit frame_resource(const Env&) noexcept
+  {
+  }
+  [[nodiscard]] static std::pmr::memory_resource* get() noexcept { return nullptr; }
+};
+// `std::allocator`: `operator new`
+template<typename T>
+class frame_resource<std::allocator<T>> : public frame_resource<void> {
+  using frame_resource<void>::frame_resource;
+};
+// a `std::pmr::polymorphic_allocator`: its resource
+template<typename T>
+class frame_resource<std::pmr::polymorphic_allocator<T>> {
+  std::pmr::memory_resource* resource_;
+public:
+  template<typename Env>
+  explicit frame_resource(const Env& env) noexcept : resource_(stdexec::get_allocator(env).resource())
+  {
+  }
+  [[nodiscard]] std::pmr::memory_resource* get() const noexcept { return resource_; }
 };
 
 template<typename T>
@@ -130,12 +219,11 @@ class [[nodiscard]] sender_awaiter {
       self->stopped_ = true;  // the flag lives in the awaiter, in the awaiting frame
       self->handle_.resume();
     }
-    [[nodiscard]] detail::awaiting_env get_env() const noexcept { return {self->token_}; }
+    [[nodiscard]] detail::awaiting_env get_env() const noexcept { return self->env_; }
   };
 
   std::coroutine_handle<> handle_;
-  mp_coro::detail::awaiting_stop_token parent_;
-  inplace_stop_token token_{};
+  detail::awaiting_env env_;  // the awaiting coroutine's, read before `connect`: a sender may query it there
   bool stopped_ = false;
   std::variant<std::monostate, std::conditional_t<std::is_void_v<value_type>, std::monostate, value_type>,
                std::exception_ptr>
@@ -143,16 +231,16 @@ class [[nodiscard]] sender_awaiter {
   stdexec::connect_result_t<S, receiver> op_;
 
 public:
-  explicit sender_awaiter(S&& s) : op_(stdexec::connect(std::forward<S>(s), receiver{this})) {}
+  sender_awaiter(S&& s, const mp_coro::detail::promise_env& env) :
+      env_{env}, op_(stdexec::connect(std::forward<S>(s), receiver{this}))
+  {
+  }
   sender_awaiter(sender_awaiter&&) = delete;
 
   static constexpr bool await_ready() noexcept { return false; }
-  template<typename P>
-  void await_suspend(std::coroutine_handle<P> h)
+  void await_suspend(std::coroutine_handle<> h) noexcept
   {
     handle_ = h;
-    parent_.bind(h.promise());
-    token_ = parent_.get();
     stdexec::start(op_);  // may resume the coroutine before returning: nothing touches `*this` afterwards
   }
   [[nodiscard]] bool await_stopped() const noexcept { return stopped_; }
@@ -179,9 +267,16 @@ struct root_result {
 /// operation state, which may destroy this frame.
 class [[nodiscard]] sender_root {
 public:
-  struct promise_type : mp_coro::detail::stop_promise {
+  struct promise_type : mp_coro::detail::stop_promise, mp_coro::detail::frame_context_promise {
     void (*complete)(void*) noexcept = nullptr;
     void* operation = nullptr;
+
+    template<typename... Args>
+    explicit promise_type(const Args&... args) noexcept : frame_context_promise(args...)
+    {
+      set_frame_resource(context().resource);
+    }
+    using stop_promise::await_transform;
 
     sender_root get_return_object() noexcept
     {
@@ -217,7 +312,7 @@ private:
 };
 
 template<typename T>
-sender_root make_sender_root(task<T> t, root_result<T>& out)
+sender_root make_sender_root(task<T> t, root_result<T>& out, frame_context)
 {
   try {
     out.value = co_await stopped_as_optional(std::move(t));
@@ -237,6 +332,7 @@ class [[nodiscard]] task_operation {
   using receiver_token = stdexec::stop_token_of_t<stdexec::env_of_t<Rcvr>>;
 
   Rcvr rcvr_;
+  detail::frame_resource<typename detail::env_allocator<stdexec::env_of_t<Rcvr>>::type> frame_resource_;
   detail::root_result<T> result_;
   detail::sender_root root_;
   inplace_stop_source source_;
@@ -248,12 +344,23 @@ class [[nodiscard]] task_operation {
 public:
   using operation_state_concept = stdexec::operation_state_t;
 
+  /// A task created before: only the frame of the root comes from the receiver's allocator.
   task_operation(task<T>&& t, Rcvr rcvr) :
-      rcvr_(std::move(rcvr)), root_(detail::make_sender_root(std::move(t), result_))
+      rcvr_(std::move(rcvr)),
+      frame_resource_(stdexec::get_env(rcvr_)),
+      root_(detail::make_sender_root(std::move(t), result_, frame_context{frame_resource_.get()}))
   {
-    auto& p = root_.handle().promise();
-    p.complete = &on_complete;
-    p.operation = this;
+    init();
+  }
+  /// A task created here, from the receiver's allocator.
+  template<typename F>
+  task_operation(std::in_place_t, F& factory, Rcvr rcvr) :
+      rcvr_(std::move(rcvr)),
+      frame_resource_(stdexec::get_env(rcvr_)),
+      root_(detail::make_sender_root(std::invoke(factory, frame_context{frame_resource_.get()}), result_,
+                                     frame_context{frame_resource_.get()}))
+  {
+    init();
   }
   task_operation(task_operation&&) = delete;
 
@@ -265,6 +372,13 @@ public:
   }
 
 private:
+  void init() noexcept
+  {
+    auto& p = root_.handle().promise();
+    p.complete = &on_complete;
+    p.operation = this;
+  }
+
   void forward_stop_request() noexcept
   {
     forwarding_thread_.store(std::this_thread::get_id(), std::memory_order_relaxed);
@@ -297,15 +411,22 @@ private:
   }
 };
 
+namespace detail {
+
 template<typename T>
-class [[nodiscard]] task_sender {
-  task<T> task_;
-public:
+struct task_completions {
   using sender_concept = stdexec::sender_t;
   using completion_signatures =
-    stdexec::completion_signatures<typename detail::set_value_signature<T>::type,
-                                   stdexec::set_error_t(std::exception_ptr), stdexec::set_stopped_t()>;
+    stdexec::completion_signatures<typename set_value_signature<T>::type, stdexec::set_error_t(std::exception_ptr),
+                                   stdexec::set_stopped_t()>;
+};
 
+}  // namespace detail
+
+template<typename T>
+class [[nodiscard]] task_sender : public detail::task_completions<T> {
+  task<T> task_;
+public:
   explicit task_sender(task<T>&& t) noexcept : task_(std::move(t)) {}
 
   template<stdexec::receiver Rcvr>
@@ -315,11 +436,36 @@ public:
   }
 };
 
+/// A task created in `connect`, from the receiver's allocator, as a sender.
+template<typename F>
+class [[nodiscard]] task_factory_sender :
+    public detail::task_completions<typename std::invoke_result_t<F&, frame_context>::value_type> {
+  using value_type = typename std::invoke_result_t<F&, frame_context>::value_type;
+  F factory_;
+public:
+  explicit task_factory_sender(F factory) : factory_(std::move(factory)) {}
+
+  template<stdexec::receiver Rcvr>
+  [[nodiscard]] task_operation<value_type, Rcvr> connect(Rcvr rcvr) &&
+  {
+    return task_operation<value_type, Rcvr>(std::in_place, factory_, std::move(rcvr));
+  }
+};
+
 /// A task as a sender (completes with the value, `std::exception_ptr`, or stopped).
 template<typename T>
 [[nodiscard]] task_sender<T> as_sender(task<T>&& t) noexcept
 {
   return task_sender<T>(std::move(t));
+}
+
+/// As above, for the task `factory(frame_context{...})` creates in `connect`, from the receiver's allocator
+/// (`get_allocator` of its environment; `operator new` if it has none).
+template<typename F>
+  requires std::invocable<F&, frame_context> && specialization_of<std::invoke_result_t<F&, frame_context>, task>
+[[nodiscard]] task_factory_sender<std::decay_t<F>> as_sender(F&& factory)
+{
+  return task_factory_sender<std::decay_t<F>>(std::forward<F>(factory));
 }
 
 }  // namespace mp_coro::experimental
@@ -332,10 +478,16 @@ template<typename Query>
   requires(std::same_as<Query, stdexec::get_stop_token_t> && !std::same_as<Query, get_stop_token_t>)
 inline constexpr bool is_stop_token_query<Query> = true;
 
+/// stdexec's query for the allocator, when it is not the one of `mp-coro/env.h`.
+template<typename Query>
+  requires(std::same_as<Query, stdexec::get_allocator_t> && !std::same_as<Query, get_allocator_t>)
+inline constexpr bool is_allocator_query<Query> = true;
+
 /// The stop token of an environment that answers only stdexec's query (`exec::task`'s).
 template<typename Env>
-  requires(!requires(const Env& env) { env.query(get_stop_token); } &&
-           requires(const Env& env) { env.query(stdexec::get_stop_token); })
+  requires(
+    !requires(const Env& env) { env.query(get_stop_token); } &&
+    requires(const Env& env) { env.query(stdexec::get_stop_token); })
 struct env_stop_token<Env> {
   [[nodiscard]] static constexpr auto get(const Env& env) noexcept { return stdexec::get_stop_token(env); }
 };
@@ -343,9 +495,9 @@ struct env_stop_token<Env> {
 /// Found by argument-dependent lookup from `stop_promise::await_transform`: a sender awaited in any of the library's
 /// coroutine types.
 template<experimental::explicit_sender S, typename P>
-[[nodiscard]] experimental::sender_awaiter<S> await_transform_hook(S&& s, P&)
+[[nodiscard]] experimental::sender_awaiter<S> await_transform_hook(S&& s, P& promise)
 {
-  return experimental::sender_awaiter<S>(std::forward<S>(s));
+  return experimental::sender_awaiter<S>(std::forward<S>(s), promise.get_env());
 }
 
 }  // namespace mp_coro::detail

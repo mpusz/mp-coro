@@ -51,6 +51,7 @@ public:
     template<typename... Args>
     explicit promise_type(const Args&... args) noexcept : detail::frame_context_promise(args...)
     {
+      set_frame_resource(context().resource);  // `get_allocator` of the environment
     }
 
     using detail::stop_promise::await_transform;

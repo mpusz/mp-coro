@@ -25,8 +25,8 @@
 
 // The environment of an awaiting coroutine, as C++26 `std::execution` defines it: an awaiter reads it from the
 // promise of the coroutine that awaits it, `get_stop_token(get_env(h.promise()))`, in `await_suspend`. Any awaiter
-// written for that protocol gets the stop token of a `mp_coro::task`, and a `mp_coro::task` gets the stop token of
-// any coroutine whose promise provides an environment.
+// written for that protocol gets the stop token of a `mp_coro::task`, and the allocator its frame came from
+// (`get_allocator`), and a `mp_coro::task` gets the stop token of any coroutine whose promise provides an environment.
 //
 // When the standard library provides them (`__cpp_lib_senders`), these names are the standard entities, so that
 // `mp_coro::get_stop_token` and `std::get_stop_token` are the same object and using both namespaces is not ambiguous.
@@ -43,6 +43,8 @@
 
 namespace mp_coro {
 
+using std::get_allocator;
+using std::get_allocator_t;
 using std::get_stop_token;
 using std::get_stop_token_t;
 using std::never_stop_token;
@@ -128,6 +130,17 @@ struct get_stop_token_t {
 };
 inline constexpr get_stop_token_t get_stop_token{};
 
+/// [exec.get.allocator]: the allocator of an environment; ill-formed when it has none.
+struct get_allocator_t {
+  template<typename Env>
+    requires requires(const Env& env, const get_allocator_t& query) { env.query(query); }
+  [[nodiscard]] constexpr auto operator()(const Env& env) const noexcept
+  {
+    return env.query(*this);
+  }
+};
+inline constexpr get_allocator_t get_allocator{};
+
 }  // namespace mp_coro
 
 #endif
@@ -140,6 +153,10 @@ namespace mp_coro::detail {
 /// A query that the environment of the library's promises answers with the stop token.
 template<typename Query>
 inline constexpr bool is_stop_token_query = std::same_as<Query, get_stop_token_t>;
+
+/// A query that the environment of the library's promises answers with the allocator of the coroutine's frame.
+template<typename Query>
+inline constexpr bool is_allocator_query = std::same_as<Query, get_allocator_t>;
 
 /// The stop token of an environment, whichever of the known queries it answers.
 template<typename Env>

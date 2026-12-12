@@ -47,8 +47,10 @@
 #include <atomic>
 #include <concepts>
 #include <coroutine>
+#include <cstddef>
 #include <exception>
 #include <functional>
+#include <memory_resource>
 #include <optional>
 #include <thread>
 #include <type_traits>
@@ -105,14 +107,23 @@ struct operation_stopped : std::exception {
 
 namespace detail {
 
-/// The environment of the library's promises: the stop token.
+/// The environment of the library's promises: the stop token, and the allocator the coroutine's frame came from, so
+/// that what the coroutine awaits can allocate from it too (as `std::execution::task`'s environment does).
 struct promise_env {
   inplace_stop_token token;
+  std::pmr::memory_resource* resource = nullptr;  // `nullptr`: `operator new`
+
   template<typename Query>
     requires is_stop_token_query<Query>
   [[nodiscard]] constexpr inplace_stop_token query(Query) const noexcept
   {
     return token;
+  }
+  template<typename Query>
+    requires is_allocator_query<Query>
+  [[nodiscard]] std::pmr::polymorphic_allocator<std::byte> query(Query) const noexcept
+  {
+    return {resource != nullptr ? resource : std::pmr::new_delete_resource()};
   }
 };
 
@@ -120,6 +131,7 @@ struct promise_env {
 /// and the stopped completion.
 class stop_promise {
   inplace_stop_token token_{};
+  std::pmr::memory_resource* resource_ = nullptr;
   bool stopped_ = false;
 
 #if !MP_CORO_LANG_AWAIT_STOPPED
@@ -146,8 +158,10 @@ class stop_promise {
 #endif
 
 public:
-  /// What an awaiter reads in `await_suspend`: `get_stop_token(get_env(h.promise()))`.
-  [[nodiscard]] promise_env get_env() const noexcept { return {token_}; }
+  /// What an awaiter reads in `await_suspend`: `get_stop_token(get_env(h.promise()))`, `get_allocator(...)`.
+  [[nodiscard]] promise_env get_env() const noexcept { return {token_, resource_}; }
+  /// The memory resource the coroutine's frame came from (`frame_context`), reported by `get_allocator`.
+  void set_frame_resource(std::pmr::memory_resource* resource) noexcept { resource_ = resource; }
   /// Set by whoever starts the coroutine: the awaiter of a task, from the awaiting coroutine's environment, or a root.
   void set_stop_token(inplace_stop_token token) noexcept { token_ = token; }
 

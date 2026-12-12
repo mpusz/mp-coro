@@ -212,17 +212,19 @@ The diff of `mp_coro` against `main`, without the emulation:
 - **Awaiting a sender in a task.** The sender's awaiter records `set_stopped()` in itself and resumes the coroutine;
   its `await_stopped()` returns `true`, and the coroutine unwinds as from any other stop. This is a different awaiter
   from `std::execution::as_awaitable`, which calls the promise's `unhandled_stopped()` and never resumes the
-  coroutine; that protocol keeps working for promises that have the hook. The awaiter's environment answers
-  `get_stop_token` with the task's token.
+  coroutine; that protocol keeps working for promises that have the hook. The awaiter's environment is the task's:
+  `get_stop_token` answers with the task's token and `get_allocator` with the allocator the task's frame came from
+  (a `std::pmr::polymorphic_allocator` over the `frame_context`'s resource), so the senders a task awaits, and the
+  tasks they create, allocate from the same memory.
 - **A task as a sender** (`as_sender(t)`). Its operation owns an `inplace_stop_source` and forwards the receiver's
   stop request to it. Every completion (value, `std::exception_ptr`, stopped) reaches the operation through the task's
-  `final_suspend`, which transfers to a small completion frame: one extra coroutine frame per operation. The frame
-  allocator cannot come from the receiver, because the frame exists before `connect` runs; at this boundary it is
-  passed explicitly:
-  `read_env(get_allocator) | let_value([x](auto a) { return as_sender(f(x, frame_context{a.resource()})); })`,
-  for an environment whose allocator is a `std::pmr::polymorphic_allocator`. Ian Petersen's draft D4471R0, as we
-  read it, removes that boundary by allocating at `connect`, but only for functions returning
-  `std::execution::function`, which are not promise-based coroutines.
+  `final_suspend`, which transfers to a small completion frame: one extra coroutine frame per operation. A task
+  created first cannot take its allocator from the receiver, because its frame exists before `connect` runs.
+  `as_sender([x](frame_context c) { return f(x, c); })` creates it in `connect` instead, from the receiver's
+  `get_allocator`: a `std::pmr::polymorphic_allocator` gives its resource, `std::allocator` (or no allocator)
+  `operator new`, and any other allocator a `memory_resource` that allocates through it, owned by the operation. The
+  completion frame comes from the same memory. Ian Petersen's draft D4471R0, as we read it, also allocates at
+  `connect`, but only for functions returning `std::execution::function`, which are not promise-based coroutines.
 - **`std::execution::task` (C++26)** implements `unhandled_stopped()` and keeps working unchanged: the awaiter signal
   adds a protocol and removes none. It could adopt the new one by adding `return_stopped()` and a sender awaiter that
   resumes and reports through `await_stopped()`; its `operator new` already sees the coroutine's arguments, so it could
@@ -234,8 +236,12 @@ The diff of `mp_coro` against `main`, without the emulation:
 
 `example/stdexec_interop.cpp` (stdexec 0.11.0 from ConanCenter: `-o "&:with_stdexec=True"`, with a Conan profile
 for the prototype, see [Building with the prototype](#building-with-the-prototype)) shows a stop traveling through
-both kinds of task side by side, senders awaited in a task, the two task types awaiting each other, and
-`stdexec::when_all` stopping, from another thread, a task suspended on this one when its sibling fails.
+both kinds of task side by side, senders awaited in a task, the two task types awaiting each other,
+`stdexec::when_all` stopping, from another thread, a task suspended on this one when its sibling fails, and a
+pipeline whose allocator and stop token a task takes and passes on: every frame comes from the pipeline's arena, and
+the pipeline's stop reaches a sender, written only against `std::execution`, awaited inside the task.
+`test/stdexec_interop_test.cpp` checks the same: the frames counted in the pipeline's resource, an allocator that is
+not polymorphic, and the stop from another thread.
 
 **Open question: native algorithms or `std::execution`.** `mp_coro::when_all` and `mp_coro::when_any` are native
 algorithms: the operations are coroutines, and the group needs no sender adaptor. The alternative is to drop them and

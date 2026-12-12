@@ -22,7 +22,8 @@
 
 
 // The library's `when_all` and `when_any` against std::execution's (`stdexec::when_all`, `exec::when_any` over
-// `as_sender`): the same scenarios, the same outcomes. Needs stdexec.
+// `as_sender`): the same scenarios, the same outcomes. Then the environment of a pipeline: a task takes its allocator
+// and its stop token from the senders around it, and passes them on to the senders it awaits. Needs stdexec.
 
 #include <exec/when_any.hpp>
 #include <mp-coro/experimental/stdexec.h>
@@ -34,8 +35,10 @@
 #include <mp-coro/when_any.h>
 #include <stdexec/execution.hpp>
 #include <atomic>
+#include <cstddef>
 #include <cstdio>
 #include <cstdlib>
+#include <memory_resource>
 #include <optional>
 #include <stdexcept>
 #include <thread>
@@ -237,6 +240,182 @@ void mixed()
   CHECK(s && std::get<0>(*s) == 9);
 }
 
+// ---- the environment of a pipeline: what senders give a task, and what a task gives the senders it awaits ----
+
+class counting_resource : public std::pmr::memory_resource {
+public:
+  std::atomic<int> allocations = 0, live = 0;
+private:
+  void* do_allocate(std::size_t n, std::size_t a) override
+  {
+    ++allocations;
+    ++live;
+    return std::pmr::new_delete_resource()->allocate(n, a);
+  }
+  void do_deallocate(void* p, std::size_t n, std::size_t a) override
+  {
+    --live;
+    std::pmr::new_delete_resource()->deallocate(p, n, a);
+  }
+  [[nodiscard]] bool do_is_equal(const memory_resource& o) const noexcept override { return this == &o; }
+};
+
+using pmr_allocator = std::pmr::polymorphic_allocator<std::byte>;
+
+// `noinline` keeps every frame on the heap: with inlining Clang elides them (HALO), which is right but leaves
+// nothing to count.
+[[gnu::noinline]] task<int> reads_its_environment(counting_resource* expected, int v, CALLER_CONTEXT)
+{
+  // senders awaited in a task read the task's environment
+  const pmr_allocator alloc = co_await stdexec::read_env(stdexec::get_allocator);
+  CHECK(alloc.resource() == expected);
+  const auto token = co_await stdexec::read_env(stdexec::get_stop_token);
+  CHECK(token.stop_possible());  // the pipeline's stop token, forwarded by the task's operation
+  co_return v;
+}
+
+[[gnu::noinline]] task<int> creates_a_child(counting_resource* expected, CALLER_CONTEXT)
+{
+  co_return co_await reads_its_environment WITH_CONTEXT(expected, 7);  // the context flows to the child
+}
+
+void a_task_takes_the_allocator_and_the_stop_token_of_the_pipeline()
+{
+  counting_resource res;
+  stdexec::inplace_stop_source src;
+  {
+    const auto r = stdexec::sync_wait(
+      stdexec::write_env(as_sender([&](frame_context c) { return creates_a_child(&res, c); }),  // created in `connect`
+                         stdexec::env{stdexec::prop{stdexec::get_allocator, pmr_allocator(&res)},
+                                      stdexec::prop{stdexec::get_stop_token, src.get_token()}}));
+    CHECK(r && std::get<0>(*r) == 7);
+  }
+  CHECK(res.allocations == 3);  // the operation's root, the task, its child: every frame from the pipeline's resource
+  CHECK(res.live == 0);
+}
+
+[[gnu::noinline]] task<int> passes_the_allocator_on(counting_resource* expected, CALLER_CONTEXT)
+{
+  // a sender created in this task takes the allocator from the task's environment, here to create a task in turn
+  co_return co_await as_sender([=](frame_context c) { return reads_its_environment(expected, 5, c); });
+}
+
+void a_task_passes_the_allocator_on_to_the_senders_it_awaits()
+{
+  counting_resource res;
+  stdexec::inplace_stop_source src;
+  {
+    const auto r = stdexec::sync_wait(
+      stdexec::write_env(as_sender([&](frame_context c) { return passes_the_allocator_on(&res, c); }),
+                         stdexec::env{stdexec::prop{stdexec::get_allocator, pmr_allocator(&res)},
+                                      stdexec::prop{stdexec::get_stop_token, src.get_token()}}));
+    CHECK(r && std::get<0>(*r) == 5);
+  }
+  CHECK(res.allocations == 4);  // two operations, each with its root and its task
+  CHECK(res.live == 0);
+}
+
+// An allocator that is not polymorphic: the frames allocate through it.
+template<typename T>
+struct counting_allocator {
+  using value_type = T;
+  std::atomic<int>* count;
+  explicit counting_allocator(std::atomic<int>* c) noexcept : count(c) {}
+  template<typename U>
+  explicit(false) counting_allocator(const counting_allocator<U>& other) noexcept : count(other.count)
+  {
+  }
+  T* allocate(std::size_t n)
+  {
+    ++*count;
+    return std::allocator<T>{}.allocate(n);
+  }
+  void deallocate(T* p, std::size_t n) noexcept
+  {
+    --*count;
+    std::allocator<T>{}.deallocate(p, n);
+  }
+  friend bool operator==(const counting_allocator&, const counting_allocator&) = default;
+};
+
+void any_allocator_of_the_pipeline_allocates_the_frames()
+{
+  std::atomic<int> live = 0;
+  int during = 0;
+  const auto r =
+    stdexec::sync_wait(stdexec::write_env(as_sender([&](frame_context c) -> task<int> {
+                                            return [](int* seen, std::atomic<int>* l, frame_context) -> task<int> {
+                                              *seen = l->load();  // the root's frame and this one
+                                              co_return 3;
+                                            }(&during, &live, c);
+                                          }),
+                                          stdexec::prop{stdexec::get_allocator, counting_allocator<std::byte>(&live)}));
+  CHECK(r && std::get<0>(*r) == 3);
+  CHECK(during == 2);
+  CHECK(live == 0);
+}
+
+// A sender written only against std::execution: it completes with `set_stopped()` once the stop token of its
+// receiver's environment is stopped, a stand-in for a pending I/O operation.
+struct waits_for_stop_sender {
+  using sender_concept = stdexec::sender_t;
+  using completion_signatures = stdexec::completion_signatures<stdexec::set_stopped_t()>;
+
+  template<typename Rcvr>
+  struct operation {
+    struct on_stop {
+      operation* self;
+      void operator()() const noexcept
+      {
+        // whoever comes second (this callback or `start`) completes
+        if (self->state.exchange(fired, std::memory_order_acq_rel) == started)
+          stdexec::set_stopped(std::move(self->rcvr));
+      }
+    };
+    using operation_state_concept = stdexec::operation_state_t;
+    using token_type = stdexec::stop_token_of_t<stdexec::env_of_t<Rcvr>>;
+    enum : int { initial, started, fired };
+    Rcvr rcvr;
+    std::atomic<int> state{initial};
+    std::optional<stdexec::stop_callback_for_t<token_type, on_stop>> callback;
+
+    explicit operation(Rcvr r) : rcvr(std::move(r)) {}
+    operation(operation&&) = delete;
+    void start() & noexcept
+    {
+      callback.emplace(stdexec::get_stop_token(stdexec::get_env(rcvr)), on_stop{this});
+      if (state.exchange(started, std::memory_order_acq_rel) == fired) stdexec::set_stopped(std::move(rcvr));
+    }
+  };
+
+  template<typename Rcvr>
+  [[nodiscard]] operation<Rcvr> connect(Rcvr rcvr) &&
+  {
+    return operation<Rcvr>(std::move(rcvr));
+  }
+};
+
+task<int> awaits_a_waiting_sender(CALLER_CONTEXT)
+{
+  counts_unwinding c;
+  co_await waits_for_stop_sender{};
+  co_return -1;  // never reached
+}
+
+void a_stop_of_the_pipeline_reaches_a_sender_awaited_in_a_task()
+{
+  for (int i = 0; i < 100; ++i) {
+    unwound = 0;
+    stdexec::inplace_stop_source src;
+    std::thread stopper([&] { src.request_stop(); });
+    const auto r = stdexec::sync_wait(stdexec::write_env(as_sender(awaits_a_waiting_sender(frame_context{})),
+                                                         stdexec::prop{stdexec::get_stop_token, src.get_token()}));
+    stopper.join();
+    CHECK(!r);  // the sender completed as stopped, the task too, and the pipeline sees stopped
+    CHECK(unwound == 1);
+  }
+}
+
 }  // namespace
 
 int main()
@@ -250,5 +429,9 @@ int main()
   when_any_a_stop_that_comes_first_wins();
   when_any_a_stop_from_another_thread();
   mixed();
+  a_task_takes_the_allocator_and_the_stop_token_of_the_pipeline();
+  a_task_passes_the_allocator_on_to_the_senders_it_awaits();
+  any_allocator_of_the_pipeline_allocates_the_frames();
+  a_stop_of_the_pipeline_reaches_a_sender_awaited_in_a_task();
   std::puts("stdexec_interop_test: all passed");
 }

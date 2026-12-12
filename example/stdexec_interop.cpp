@@ -29,7 +29,9 @@
 //   std::execution::task:   `set_stopped()` calls `unhandled_stopped()` in the sender-awaitable; no coroutine is
 //                           resumed, the frames are destroyed later by their owners
 //
-// Then: senders awaited in a task, a task as a sender, and `stdexec::when_all` stopping a task.
+// Then: senders awaited in a task, a task as a sender, and `stdexec::when_all` stopping a task. Last, the environment
+// of a pipeline: a task takes its allocator and its stop token from the senders around it and passes them on to the
+// senders it awaits.
 // Needs a compiler with the language rules (the Clang prototype) and stdexec.
 
 #include <exec/single_thread_context.hpp>
@@ -39,7 +41,13 @@
 #include <mp-coro/sync_await.h>
 #include <mp-coro/task.h>
 #include <stdexec/execution.hpp>
+#include <array>
+#include <atomic>
+#include <chrono>
+#include <cstddef>
 #include <cstdio>
+#include <memory_resource>
+#include <optional>
 #include <stdexcept>
 #include <thread>
 
@@ -213,6 +221,103 @@ void interop()
   }
 }
 
+// ---- the environment of a pipeline ----
+
+// Counts what it hands out, from a buffer on the stack.
+class arena : public std::pmr::memory_resource {
+  std::array<std::byte, 4096> buffer_;
+  std::pmr::monotonic_buffer_resource upstream_{buffer_.data(), buffer_.size(), std::pmr::null_memory_resource()};
+public:
+  int allocations = 0;
+private:
+  void* do_allocate(std::size_t n, std::size_t a) override
+  {
+    ++allocations;
+    return upstream_.allocate(n, a);
+  }
+  void do_deallocate(void*, std::size_t, std::size_t) override {}
+  [[nodiscard]] bool do_is_equal(const memory_resource& o) const noexcept override { return this == &o; }
+};
+
+// A sender written only against std::execution: it completes with `set_stopped()` once the stop token of its
+// receiver's environment is stopped, a stand-in for a pending I/O operation.
+struct waits_until_stopped {
+  using sender_concept = stdexec::sender_t;
+  using completion_signatures = stdexec::completion_signatures<stdexec::set_stopped_t()>;
+
+  template<typename Rcvr>
+  struct operation {
+    struct on_stop {
+      operation* self;
+      void operator()() const noexcept
+      {
+        // whoever comes second (this callback or `start`) completes
+        if (self->state.exchange(fired, std::memory_order_acq_rel) == started)
+          stdexec::set_stopped(std::move(self->rcvr));
+      }
+    };
+    using operation_state_concept = stdexec::operation_state_t;
+    enum : int { initial, started, fired };
+    Rcvr rcvr;
+    std::atomic<int> state{initial};
+    std::optional<stdexec::stop_callback_for_t<stdexec::stop_token_of_t<stdexec::env_of_t<Rcvr>>, on_stop>> callback;
+
+    explicit operation(Rcvr r) : rcvr(std::move(r)) {}
+    operation(operation&&) = delete;
+    void start() & noexcept
+    {
+      callback.emplace(stdexec::get_stop_token(stdexec::get_env(rcvr)), on_stop{this});
+      if (state.exchange(started, std::memory_order_acq_rel) == fired) stdexec::set_stopped(std::move(rcvr));
+    }
+  };
+
+  template<typename Rcvr>
+  [[nodiscard]] operation<Rcvr> connect(Rcvr rcvr) &&
+  {
+    return operation<Rcvr>(std::move(rcvr));
+  }
+};
+
+// `noinline` keeps every frame on the heap: with inlining Clang elides the frame of a child awaited directly (HALO),
+// which is right but leaves nothing to count.
+[[gnu::noinline]] task<int> leaf_of_pipeline(arena& a, frame_context = current_coroutine_context())
+{
+  // a sender awaited in a task reads the task's environment: the pipeline's allocator, passed on
+  const auto alloc = co_await stdexec::read_env(stdexec::get_allocator);
+  std::printf("    leaf: get_allocator is the arena: %s\n", alloc.resource() == &a ? "yes" : "no");
+  co_return 1;
+}
+
+task<int> pipeline_task(arena& a, exec::single_thread_context& ctx, frame_context = current_coroutine_context())
+{
+  trace t("pipeline task");
+  int v = co_await leaf_of_pipeline(a);  // a child task: its frame from the same arena, by the language rule
+  // a sender that creates a task in turn: `connect` reads the allocator from this task's environment
+  v += co_await as_sender([&](frame_context c) { return leaf_of_pipeline(a, c); });
+  co_await stdexec::schedule(ctx.get_scheduler());
+  std::printf("    a sender waits for the pipeline's stop on the %s\n", thread_name());
+  co_await waits_until_stopped{};  // the pipeline's stop token, passed on through the task's environment
+  co_return v;                     // never reached
+}
+
+void pipeline_environment()
+{
+  std::puts("the environment of a pipeline: allocator and stop token in, and on to the senders awaited inside:");
+  exec::single_thread_context ctx;
+  arena a;
+  stdexec::inplace_stop_source src;
+  std::jthread canceller([&] {
+    std::this_thread::sleep_for(std::chrono::milliseconds(50));
+    src.request_stop();
+  });
+  const auto r = stdexec::sync_wait(stdexec::write_env(
+    as_sender([&](frame_context c) { return pipeline_task(a, ctx, c); }),  // the task is created in `connect`
+    stdexec::env{stdexec::prop{stdexec::get_allocator, std::pmr::polymorphic_allocator<std::byte>(&a)},
+                 stdexec::prop{stdexec::get_stop_token, src.get_token()}}));
+  // the root of each of the two operations, the task, and the two leaves
+  std::printf("    pipeline: %s; frames from the arena: %d of 5\n", r ? "a value" : "stopped", a.allocations);
+}
+
 }  // namespace
 
 int main()
@@ -221,4 +326,5 @@ int main()
   destructor_order();
   stop_from_another_thread();
   interop();
+  pipeline_environment();
 }
