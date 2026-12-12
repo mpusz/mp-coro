@@ -327,7 +327,7 @@ Scope: proposed.
 
 The language rules need no library type: `std::current_coroutine_context()` yields `promise.context()` converted to
 the parameter's type, whatever both are. Two frameworks pass a context to each other only if they agree on its type,
-though, so the proposal needs a vocabulary type, and may offer a mix-in for the mechanical part:
+though, so the proposal needs a vocabulary type, and a few small tools that every framework would otherwise write:
 
 - **`frame_context`, proposed.** One `std::pmr::memory_resource*` in this experiment; whether it should also carry
   other creation-time state is open. Without a common type each framework's context converts only to its own.
@@ -343,13 +343,32 @@ though, so the proposal needs a vocabulary type, and may offer a mix-in for the 
 - **The stop part of the promise (`detail::stop_promise`), not proposed.** It is a stop token, a flag and `get_env()`:
   the standard part is the protocol (`get_env`, `return_stopped()`, `await_stopped()`), and each framework stores the
   token of its own type. It stays in `detail`.
+- **A context from an allocator, proposed.** A receiver's `get_allocator` gives an allocator; a coroutine created
+  from it needs a `frame_context`. A `std::pmr::polymorphic_allocator` gives its resource and `std::allocator` means
+  `operator new`; any other allocator needs a `memory_resource` that allocates through it, owned by whoever creates
+  the coroutine. Without it in the standard every framework writes that adapter (`mp_coro`'s is
+  `allocator_resource<Alloc>` with `frame_resource<Alloc>` in `experimental/stdexec.h`, still in `detail`).
+- **Whether an awaitable may stop, proposed** (name open; `mp_coro::may_stop<A>`). True when the awaiter declares an
+  `await_stopped()` that is not a `static constexpr` `false`: the property the compiler computes for the rule that a
+  promise without `return_stopped()` cannot await it. Generic code needs the same answer, for example to return an
+  `optional` only when an operation may stop. `std::execution::sends_stopped<Sndr, Env>` cannot give it: an awaitable
+  is a sender through `connect-awaitable` ([exec.connect]), whose completion signatures always contain
+  `set_stopped_t()`, since any awaiter may call `unhandled_stopped()` at run time. For an awaitable `sends_stopped` is
+  therefore always `true`.
+- **A cancellation point, proposed** (name open; in `mp_coro` the awaitable `stop_if_requested` and the sender
+  `experimental::stop_point`). A sender that completes with `set_stopped()` if a stop has been requested through the
+  receiver's environment, and with `set_value()` otherwise. As a sender it serves pipelines and coroutines alike:
+  awaited in a coroutine with `return_stopped()` it unwinds it, in one with `unhandled_stopped()` it behaves as any
+  stopped sender does today. C++26 has no such sender; with the proposal it can be written as `if ((co_await
+  read_env(get_stop_token)).stop_requested()) co_await just_stopped();`, two statements at every place that wants
+  one.
 
 ## Integration with `std::execution`
 
 First what the proposal itself changes in `std::execution` and how the proposed interfaces meet it, then how that
 differs from C++26, then what `mp_coro` adds on top.
 
-### Proposed: the change to `as_awaitable`
+### Proposed: the changes to `as_awaitable` and `connect`
 
 - **`as_awaitable` chooses by the promise.** An addition to [exec.as.awaitable]: when the awaiting promise has
   `return_stopped()`, the sender-awaitable records `set_stopped()` in itself and resumes the coroutine; its
@@ -368,6 +387,14 @@ differs from C++26, then what `mp_coro` adds on top.
 - **A sender that cannot stop costs nothing.** In the new branch, when the sender's completion signatures in the
   awaiting promise's environment have no `set_stopped_t()`, the sender-awaitable's `await_stopped()` is a `static
   constexpr` `false`, and no check is generated.
+- **`connect` of an awaitable that may stop.** An awaitable is a sender through `connect-awaitable` ([exec.connect]),
+  a coroutine whose promise, `connect-awaitable-promise`, has `unhandled_stopped()` but no `return_stopped()`. With
+  the language rule, connecting an awaitable whose awaiter may stop would therefore be ill-formed, and every
+  coroutine of a type that adopts the rules would stop being a sender. The promise gets `return_stopped()`, and its
+  `final_suspend()`, which calls `terminate()` today, completes the receiver with `set_stopped()` instead: only a
+  stop reaches it, because every other path completes the receiver and suspends before, or terminates. The locals of
+  `connect-awaitable` are destroyed before the receiver learns of the stop, as in any coroutine that stops. An
+  awaiter that does not declare `await_stopped()` never reaches either, so nothing changes for it.
 - **Why not `get_await_completion_adaptor`.** P3570R2 added this query ([exec.get.await.adapt]): `as_awaitable`
   asks the sender's own attributes, `get_env(sndr)`, for an adaptor and applies it before awaiting, so that a sender
   with several value completions can say how it becomes awaitable (for example as an `optional` or a `variant`).
@@ -461,20 +488,23 @@ designed for `std::execution` after it, gains, loses and changes by adopting the
 ### Nothing in C++26 has to change first
 
 Every step `std::execution::task` would take is an addition, possible in a later standard (or as a defect report),
-and code written against C++26 keeps compiling:
+and code written against C++26 keeps compiling.
 
-- `context()` in the promise, so that the coroutines it creates get its context.
-- Its `operator new` recognizes a `frame_context` parameter as it recognizes `allocator_arg_t` today. That changes
+Three additions to its promise, no change to anything else of it:
+
+- `context()`, so that the coroutines it creates get its context.
+- `operator new` recognizes a `frame_context` parameter as it recognizes `allocator_arg_t` today. That changes
   only functions that declare the parameter, and none does yet. A coroutine that declares both needs a rule (one
   wins, or ill-formed).
-- `return_stopped()` in the promise and `await_stopped()` in its awaiter. With the updated `as_awaitable`, the
-  senders it awaits then take the new branch by themselves; `unhandled_stopped()` stays, for awaiters outside the
+- `return_stopped()`. Nothing else: `std::execution::task` has no awaiter of its own. Its
+  `await_transform` passes every awaited sender, another task included, through `as_awaitable`, so the updated
+  `as_awaitable` gives every await in it the new branch. `unhandled_stopped()` stays, for awaiters outside the
   standard library that call it.
-- `get_allocator` of its environment does not change: it keeps answering with the receiver's allocator, as in
-  C++26. What `mp_coro::task` answers is that library's choice, and the proposal does not ask
-  `std::execution::task` to follow it. A task created with a context and connected to a pipeline with another
-  allocator then has its frames in the context's memory and gives its senders the pipeline's allocator. That does
-  not depend on `allocator_type` either: the frame comes from the context's `memory_resource`, whatever `Env` says.
+Its environment does not change: `get_allocator` keeps answering with the receiver's allocator, as in C++26. What
+`mp_coro::task` answers is that library's choice, and the proposal does not ask `std::execution::task` to follow it.
+A task created with a context and connected to a pipeline with another allocator then has its frames in the
+context's memory and gives its senders the pipeline's allocator. That does not depend on `allocator_type` either:
+the frame comes from the context's `memory_resource`, whatever `Env` says.
 
 ### What changes in behavior
 
@@ -542,6 +572,45 @@ pays. What is to be measured, and where:
 
 The `allocator_arg_t` column of `context_bench` uses a task of this experiment, not `std::execution::task`. The results
 go to [Measurements](#measurements); until then nothing here claims a speedup.
+
+## The library's tools against `std::execution`
+
+Scope: mixed, said for each tool. Which of `mp_coro`'s tools are proposed, which the standard already has, and what a
+user gets by taking the standard one instead: the same behavior or not, and what the adaptation costs.
+
+**Proposed**, see
+[What the standard library would offer to frameworks](#what-the-standard-library-would-offer-to-frameworks):
+`frame_context`; `frame_context_promise` (a separate, library-only proposal); a context from an allocator
+(`detail::frame_resource<Alloc>`); whether an awaitable may stop (`may_stop<A>`); a cancellation point
+(`stop_if_requested`, and `experimental::stop_point` as a sender).
+
+**Already in the standard: not proposed.** Each standard counterpart works on senders, so an `mp_coro::task` is
+adapted with `as_sender` first.
+
+| `mp_coro` | The standard counterpart | Behavior | Tested in |
+| --- | --- | --- | --- |
+| `when_all(a...)` | `when_all(as_sender(a)...)` | the same: values, the first error, stopped, a stop from inside and from another thread | `when_all_*` |
+| `co_await get_stop_token` | `co_await read_env(get_stop_token)` | the same token | `read_env_gives_the_same_stop_token` |
+| `stopped_as_optional(a)` | `stopped_as_optional(as_sender(a))` | the same for a value; for `void` the standard one is ill-formed ([exec.stopped.opt] requires a value type), `mp_coro`'s gives `optional<monostate>` | `std_stopped_as_optional_gives_the_same_result` |
+| `sync_await(a, token)` | `this_thread::sync_wait(write_env(as_sender(a), prop{get_stop_token, token}))` | the same completions: a value, a rethrown exception, stopped as an empty `optional`. The standard result is always `optional<tuple<T>>`; `mp_coro`'s is `T`, or `optional<T>` only when the operation may stop | `sync_wait_gives_the_same_result` |
+| `spawn(a)` | `spawn(as_sender(a) \| upon_error(terminating), scope.get_token())` | different: the standard one needs an async scope (`counting_scope`) that someone joins, and rejects at compile time a sender that may complete with an error; `mp_coro`'s has no scope and terminates on an exception at run time. With `upon_error` calling `std::terminate`, the completions behave the same | `std_spawn_with_a_scope_behaves_the_same` |
+| `as_sender(factory)` | `read_env(get_allocator) \| let_value([](auto a) { return as_sender(f(context_from(a))); })` | the same: the task is created when the pipeline runs, its frames from the pipeline's memory | `let_value_creates_the_task_from_the_pipeline_allocator` |
+| `when_any(a...)` | none in C++26 (stdexec has `exec::when_any`) | the same semantics as stdexec's | `when_any_*` |
+| `inplace_stop_token` | `std::inplace_stop_token` | the same; `mp_coro` uses the standard one when the library ships it | `inplace_stop_token_test` |
+
+All the tests are in `test/stdexec_interop_test.cpp`, except the last.
+
+**What the standard path costs.** A standard adaptor takes a sender. A task becomes one through `as_sender` (or, with
+the proposed change to `connect`, through `connect-awaitable`); either puts one more coroutine frame and a receiver
+between the task and the adaptor, and `as_awaitable` resumes the awaiting coroutine from inside `start()` rather than
+by symmetric transfer. A first run on an unquiet machine (WSL, one round) put it at about 18 ns per operation:
+`group_bench`, 16 operations, 330 ns native against 616 ns through `stdexec::when_all`. For operations that do I/O
+that is noise; for fine-grained work it is up to twice the time. `bench/interface_bench.cpp` measures each row of
+the table; the numbers go to [Measurements](#measurements).
+
+**`mp_coro` only, not proposed:** `until_stopped` (a stand-in for pending I/O in tests and examples), the
+answers to stdexec's own query tags, the resource footer behind the frame, and the native groups themselves (see the
+open question in [Integration with `std::execution`](#integration-with-stdexecution)).
 
 ## Compared with Capy and Corosio (Vinnie Falco's design)
 
