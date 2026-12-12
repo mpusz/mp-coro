@@ -312,14 +312,21 @@ though, so the proposal needs a vocabulary type, and may offer a mix-in for the 
   promise to know, which is what `return_stopped()` is.
 - **In `mp_coro`**, which cannot change stdexec's `as_awaitable`, `experimental::sender_awaiter` is the new branch,
   reached through the promise's `await_transform`, and it implements both points. The awaiter's environment is the
-  task's:
-  `get_stop_token` answers with the task's token and `get_allocator` with the allocator the task's frame came from
-  (a `std::pmr::polymorphic_allocator` over the `frame_context`'s resource), so the senders a task awaits, and the
-  tasks they create, allocate from the same memory.
+  task's: `get_stop_token` answers with the task's token and `get_allocator` with the allocator the task's frame
+  came from (a `std::pmr::polymorphic_allocator` over the `frame_context`'s resource), so the senders a task awaits,
+  and the tasks they create, allocate from the same memory. That answer is a choice of this library, not part of
+  the proposal; `std::execution::task` answers differently (see the next point).
 - **A task as a sender** (`as_sender(t)`). Its operation owns an `inplace_stop_source` and forwards the receiver's
   stop request to it. Every completion (value, `std::exception_ptr`, stopped) reaches the operation through the task's
   `final_suspend`, which transfers to a small completion frame: one extra coroutine frame per operation. A task
-  created first cannot take its allocator from the receiver, because its frame exists before `connect` runs.
+  created first cannot take its allocator from the receiver, because its frame exists before `connect` runs. The
+  same holds for `std::execution::task`: its `operator new` takes the allocator from an `allocator_arg_t` parameter,
+  or uses `allocator_type()`, and `connect` comes later. The two differ in what the task's environment answers to
+  `get_allocator`: `std::execution::task` answers with the receiver's allocator (converted to its
+  `allocator_type`), `mp_coro::task` with the memory of its own frame. They agree when the task is created in
+  `connect`; a task created first with an arena and connected to a pipeline with another allocator gives its
+  senders the pipeline's allocator in `std::execution` and the arena in `mp_coro`. The first lets whoever starts the
+  work decide the memory, the second keeps a chain in the memory of its frames.
   `as_sender([x](frame_context c) { return f(x, c); })` creates it in `connect` instead, from the receiver's
   `get_allocator`: a `std::pmr::polymorphic_allocator` gives its resource, `std::allocator` (or no allocator)
   `operator new`, and any other allocator a `memory_resource` that allocates through it, owned by the operation. The
@@ -357,11 +364,13 @@ a later standard (or as a defect report), and code written against C++26 keeps i
 - Its `operator new` recognizes a `frame_context` parameter as it recognizes `allocator_arg_t` today. That changes
   only functions that declare the parameter, and none does yet. A coroutine that declares both needs a rule (one
   wins, or ill-formed).
-- `get_allocator` of its environment must answer with the memory its frame came from, so that the senders it awaits
-  allocate there too. Its `allocator_type` comes from `Env` and is `std::allocator<std::byte>` by default, which
-  cannot express a `memory_resource`. Either the environment answers from the context when there is one (a
-  `std::pmr::polymorphic_allocator` then, a different type from `allocator_type`), or the full gain needs an `Env`
-  with a polymorphic allocator. This is the one design question of the adoption.
+- `get_allocator` of its environment does not change: it keeps answering with the receiver's allocator, as in
+  C++26. What the environment answers is a choice of each library, not part of this proposal; `mp_coro::task`'s
+  differs (see [A task as a sender](#integration-with-stdexecution)), but the proposal does not ask
+  `std::execution::task` to follow it. The consequence is that a task created with a context and connected to a
+  pipeline with another allocator has its frames in the context's memory and gives its senders the pipeline's
+  allocator. That does not depend on `allocator_type` either: the frame comes from the context's
+  `memory_resource`, whatever `Env` says.
 - `return_stopped()` in the promise and `await_stopped()` in its awaiter. With the updated `as_awaitable`, the
   senders it awaits then take the new branch by themselves; `unhandled_stopped()` stays, for awaiters outside the
   standard library that call it.
