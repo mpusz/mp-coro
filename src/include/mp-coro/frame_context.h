@@ -120,6 +120,10 @@ class frame_context_promise {
     return ::operator new(size);
   }
 public:
+  // A `static_assert`, not a `requires`-clause: when no promise constructor takes the coroutine's parameters, the
+  // promise is default-constructed instead ([dcl.fct.def.coroutine]). A constraint would make the error about a
+  // default constructor and an empty argument list, and a promise with a default constructor would compile without
+  // the context.
   template<typename... Args>
   explicit frame_context_promise(const Args&... args) noexcept : ctx_(detail::find_frame_context(args...))
   {

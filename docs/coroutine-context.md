@@ -334,7 +334,12 @@ though, so the proposal needs a vocabulary type, and may offer a mix-in for the 
 - **`frame_context_promise`, a candidate for a separate, library-only proposal.** It finds the parameter, allocates
   the frame with the resource in a footer, and gives `context()`; every framework would write it the same way. The
   precedent is `std::execution::with_awaitable_senders`, a public base class for authors of promise types. In
-  `mp_coro` it is public for this reason; the footer is an implementation detail it would not specify.
+  `mp_coro` it is public for this reason; the footer is an implementation detail it would not specify. Its
+  constructor would have *Mandates*, not *Constraints*: when no promise constructor takes the coroutine's
+  parameters, [dcl.fct.def.coroutine] falls back to default-constructing the promise. A constraint would therefore
+  report a missing default constructor, for an empty argument list, instead of the missing parameter, and a promise
+  that happens to have a default constructor would compile without the context, which is the silent loss the rule
+  exists to prevent.
 - **The stop part of the promise (`detail::stop_promise`), not proposed.** It is a stop token, a flag and `get_env()`:
   the standard part is the protocol (`get_env`, `return_stopped()`, `await_stopped()`), and each framework stores the
   token of its own type. It stays in `detail`.
