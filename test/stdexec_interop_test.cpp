@@ -35,9 +35,11 @@
 #include <mp-coro/when_any.h>
 #include <stdexec/execution.hpp>
 #include <atomic>
+#include <coroutine>
 #include <cstddef>
 #include <cstdio>
 #include <cstdlib>
+#include <exception>
 #include <memory_resource>
 #include <optional>
 #include <stdexcept>
@@ -416,6 +418,39 @@ void a_stop_of_the_pipeline_reaches_a_sender_awaited_in_a_task()
   }
 }
 
+// The awaiter of a sender reports a stop only if the sender may complete with `set_stopped()`.
+static_assert(!mp_coro::may_stop<mp_coro::experimental::sender_awaiter<decltype(stdexec::just(1))>>);
+static_assert(mp_coro::may_stop<mp_coro::experimental::sender_awaiter<decltype(stdexec::just_stopped())>>);
+
+// A coroutine type with neither `return_stopped()` nor `unhandled_stopped()`: it can await a sender that cannot stop.
+// With the language rule it would be ill-formed if `await_stopped()` were not a `static constexpr` `false`.
+struct plain {
+  struct promise_type {
+    int value = 0;
+    plain get_return_object() { return {std::coroutine_handle<promise_type>::from_promise(*this)}; }
+    static std::suspend_never initial_suspend() noexcept { return {}; }
+    static std::suspend_always final_suspend() noexcept { return {}; }
+    void return_value(int v) { value = v; }
+    [[noreturn]] static void unhandled_exception() { std::terminate(); }
+    template<stdexec::sender S>
+    auto await_transform(S&& s)
+    {
+      return mp_coro::experimental::sender_awaiter<S>(std::forward<S>(s), mp_coro::detail::promise_env{});
+    }
+  };
+  std::coroutine_handle<promise_type> h;
+};
+
+plain awaits_a_sender_that_cannot_stop() { co_return co_await stdexec::just(41) + 1; }
+
+void a_sender_that_cannot_stop_needs_no_stop_hook()
+{
+  const plain p = awaits_a_sender_that_cannot_stop();
+  CHECK(p.h.done());
+  CHECK(p.h.promise().value == 42);
+  p.h.destroy();
+}
+
 }  // namespace
 
 int main()
@@ -433,5 +468,6 @@ int main()
   a_task_passes_the_allocator_on_to_the_senders_it_awaits();
   any_allocator_of_the_pipeline_allocates_the_frames();
   a_stop_of_the_pipeline_reaches_a_sender_awaited_in_a_task();
+  a_sender_that_cannot_stop_needs_no_stop_hook();
   std::puts("stdexec_interop_test: all passed");
 }

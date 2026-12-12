@@ -219,7 +219,9 @@ The diff of `mp_coro` against `main`, without the emulation:
   convert to the parameter's type is diagnosed.
 - No ABI change: the frame layout, `std::coroutine_handle` and every existing signature stay. A function that adopts
   the context parameter changes its own signature, as adding any parameter does.
-- The protocols of `std::execution` stay: `unhandled_stopped()`, `as_awaitable`, `allocator_arg_t`. The await-time
+- The protocols of `std::execution` stay: `unhandled_stopped()`, `allocator_arg_t`, and `as_awaitable`, which gets
+  a branch for promises with `return_stopped()` and keeps today's behavior for every other one (see
+  [Integration with `std::execution`](#integration-with-stdexecution)). The await-time
   environment is the one of `std::execution` (`get_env`, `get_stop_token`, `get_allocator`); with a standard library
   that ships them, `mp-coro/env.h` only names the `std::` entities, so no call is ambiguous.
 - A coroutine type that adopts nothing still works with one that does; see the next section.
@@ -282,10 +284,21 @@ though, so the proposal needs a vocabulary type, and may offer a mix-in for the 
 
 ## Integration with `std::execution`
 
-- **Awaiting a sender in a task.** The sender's awaiter records `set_stopped()` in itself and resumes the coroutine;
-  its `await_stopped()` returns `true`, and the coroutine unwinds as from any other stop. This is a different awaiter
-  from `std::execution::as_awaitable`, which calls the promise's `unhandled_stopped()` and never resumes the
-  coroutine; that protocol keeps working for promises that have the hook. The awaiter's environment is the task's:
+- **Awaiting a sender in a coroutine: `as_awaitable` chooses by the promise.** Proposed, as an addition to
+  [exec.as.awaitable]: when the awaiting promise has `return_stopped()`, the sender-awaitable records `set_stopped()`
+  in itself and resumes the coroutine; its `await_stopped()` returns `true`, and the coroutine unwinds as from any
+  other stop. When the promise has no `return_stopped()`, `as_awaitable` is what it is today: `set_stopped()` calls
+  the promise's `unhandled_stopped()`, and the coroutine is never resumed. A promise with both gets the new one.
+  The choice is static, and a promise that does not declare `return_stopped()`, which is every promise today, gets
+  exactly the C++26 behavior. The change is a stopped flag and `await_stopped()` in the sender-awaitable, and one
+  more alternative in the `awaitable-sender` concept, which today requires `unhandled_stopped()`.
+- **A sender that cannot stop needs neither hook.** When the sender's completion signatures in the awaiting
+  promise's environment have no `set_stopped_t()`, the sender-awaitable's `await_stopped()` is a `static constexpr`
+  `false`: no check is generated, and the requirement of a stop hook in the promise could be dropped for such
+  senders, again an addition.
+- **In `mp_coro`**, which cannot change stdexec's `as_awaitable`, `experimental::sender_awaiter` is the new branch,
+  reached through the promise's `await_transform`, and it implements both points. The awaiter's environment is the
+  task's:
   `get_stop_token` answers with the task's token and `get_allocator` with the allocator the task's frame came from
   (a `std::pmr::polymorphic_allocator` over the `frame_context`'s resource), so the senders a task awaits, and the
   tasks they create, allocate from the same memory.
@@ -335,8 +348,9 @@ a later standard (or as a defect report), and code written against C++26 keeps i
   cannot express a `memory_resource`. Either the environment answers from the context when there is one (a
   `std::pmr::polymorphic_allocator` then, a different type from `allocator_type`), or the full gain needs an `Env`
   with a polymorphic allocator. This is the one design question of the adoption.
-- `return_stopped()` in the promise and `await_stopped()` in its awaiter; `unhandled_stopped()` stays, for the
-  awaiters that call it (`as_awaitable` of a sender).
+- `return_stopped()` in the promise and `await_stopped()` in its awaiter. With the updated `as_awaitable`, the
+  senders it awaits then take the new branch by themselves; `unhandled_stopped()` stays, for awaiters outside the
+  standard library that call it.
 
 **Shorter, for the user.**
 

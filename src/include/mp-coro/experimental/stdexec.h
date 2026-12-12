@@ -26,8 +26,10 @@
 //
 //   - A sender awaited in a task: every completion resumes the coroutine with an ordinary `resume()`; `set_stopped()`
 //     is recorded in the awaiter and reported by its `await_stopped()`, so the coroutine completes as stopped like
-//     from any other stop. This is not `std::execution::as_awaitable`, which needs a promise with
-//     `unhandled_stopped()` and never resumes the coroutine. The task's environment answers `get_stop_token`.
+//     from any other stop. This is the branch the proposal adds to `std::execution::as_awaitable` for a promise with
+//     `return_stopped()` (stdexec's, unchanged, calls `unhandled_stopped()` and never resumes the coroutine). A
+//     sender that cannot complete as stopped gets a `static constexpr` `await_stopped()` returning `false`. The
+//     task's environment answers `get_stop_token`.
 //   - stdexec's own `get_stop_token` query, when it is not the standard one: the environment of the library's promises
 //     answers it, and the library's awaiters read the stop token of a coroutine whose environment answers only it
 //     (`exec::task`'s), so that each library's coroutines and awaiters work with the other's.
@@ -183,11 +185,26 @@ struct set_value_signature<void> {
   using type = stdexec::set_value_t();
 };
 
+
+/// Whether the awaiter of a sender reports a stop: only if the sender may complete with `set_stopped()`.
+template<bool MayStop>
+struct stopped_flag {
+  bool stopped_ = false;
+  void set_stopped() noexcept { stopped_ = true; }
+  [[nodiscard]] bool await_stopped() const noexcept { return stopped_; }
+};
+
+template<>
+struct stopped_flag<false> {
+  static constexpr void set_stopped() noexcept {}
+  static constexpr bool await_stopped() noexcept { return false; }  // no check is generated
+};
+
 }  // namespace detail
 
 /// Awaits a sender in a task. Every completion resumes the coroutine; stopped is reported by `await_stopped()`.
 template<typename S>
-class [[nodiscard]] sender_awaiter {
+class [[nodiscard]] sender_awaiter : public detail::stopped_flag<stdexec::sends_stopped<S, detail::awaiting_env>> {
   using value_type = typename detail::single_value<
     stdexec::value_types_of_t<S, detail::awaiting_env, detail::decayed_tuple, std::variant>>::type;
 
@@ -216,7 +233,7 @@ class [[nodiscard]] sender_awaiter {
     }
     void set_stopped() && noexcept
     {
-      self->stopped_ = true;  // the flag lives in the awaiter, in the awaiting frame
+      self->set_stopped();  // the flag lives in the awaiter, in the awaiting frame
       self->handle_.resume();
     }
     [[nodiscard]] detail::awaiting_env get_env() const noexcept { return self->env_; }
@@ -224,7 +241,6 @@ class [[nodiscard]] sender_awaiter {
 
   std::coroutine_handle<> handle_;
   detail::awaiting_env env_;  // the awaiting coroutine's, read before `connect`: a sender may query it there
-  bool stopped_ = false;
   std::variant<std::monostate, std::conditional_t<std::is_void_v<value_type>, std::monostate, value_type>,
                std::exception_ptr>
     result_;
@@ -243,7 +259,6 @@ public:
     handle_ = h;
     stdexec::start(op_);  // may resume the coroutine before returning: nothing touches `*this` afterwards
   }
-  [[nodiscard]] bool await_stopped() const noexcept { return stopped_; }
   value_type await_resume()
   {
     if (result_.index() == 2) std::rethrow_exception(std::get<2>(result_));
