@@ -422,8 +422,9 @@ void a_stop_of_the_pipeline_reaches_a_sender_awaited_in_a_task()
 static_assert(!mp_coro::may_stop<mp_coro::experimental::sender_awaiter<decltype(stdexec::just(1))>>);
 static_assert(mp_coro::may_stop<mp_coro::experimental::sender_awaiter<decltype(stdexec::just_stopped())>>);
 
-// A coroutine type with neither `return_stopped()` nor `unhandled_stopped()`: it can await a sender that cannot stop.
-// With the language rule it would be ill-formed if `await_stopped()` were not a `static constexpr` `false`.
+// A coroutine type with neither `return_stopped()` nor `unhandled_stopped()` awaits the library's sender awaiter of a
+// sender that cannot stop. With the language rule it would be ill-formed if `await_stopped()` were not a
+// `static constexpr` `false`.
 struct plain {
   struct promise_type {
     int value = 0;

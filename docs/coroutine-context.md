@@ -290,12 +290,20 @@ though, so the proposal needs a vocabulary type, and may offer a mix-in for the 
   other stop. When the promise has no `return_stopped()`, `as_awaitable` is what it is today: `set_stopped()` calls
   the promise's `unhandled_stopped()`, and the coroutine is never resumed. A promise with both gets the new one.
   The choice is static, and a promise that does not declare `return_stopped()`, which is every promise today, gets
-  exactly the C++26 behavior. The change is a stopped flag and `await_stopped()` in the sender-awaitable, and one
-  more alternative in the `awaitable-sender` concept, which today requires `unhandled_stopped()`.
-- **A sender that cannot stop needs neither hook.** When the sender's completion signatures in the awaiting
-  promise's environment have no `set_stopped_t()`, the sender-awaitable's `await_stopped()` is a `static constexpr`
-  `false`: no check is generated, and the requirement of a stop hook in the promise could be dropped for such
-  senders, again an addition.
+  exactly the C++26 behavior. That branch must not declare `await_stopped()`: with the language rule it would make
+  every such promise need `return_stopped()`. In the current draft (December 2026) the change is local to the
+  exposition-only `sender-awaitable<Sndr, Promise>`: its receiver's `set_stopped` records the stop and resumes the
+  continuation instead of calling `unhandled_stopped()`, and the class gets a stopped flag and `await_stopped()`,
+  both only when `Promise` has `return_stopped()`. The cases of `as_awaitable` do not change. The exposition-only
+  concept `awaitable-sender`, which requires `unhandled_stopped()`, is defined in [exec.coro.util] but no longer
+  used there, so nothing else requires the old hook.
+- **In that branch, a sender that cannot stop costs nothing.** When the sender's completion signatures in the
+  awaiting promise's environment have no `set_stopped_t()`, the sender-awaitable's `await_stopped()` is a `static
+  constexpr` `false`, and no check is generated.
+- **Why not `get_await_completion_adaptor`.** The draft already lets an environment adapt a sender before it is
+  awaited ([exec.get.await.adapt]). An adaptor can turn a stop into a value (as `stopped_as_optional` does), but the
+  coroutine then sees a value; making it unwind as stopped needs the promise to know, which is what
+  `return_stopped()` is.
 - **In `mp_coro`**, which cannot change stdexec's `as_awaitable`, `experimental::sender_awaiter` is the new branch,
   reached through the promise's `await_transform`, and it implements both points. The awaiter's environment is the
   task's:
