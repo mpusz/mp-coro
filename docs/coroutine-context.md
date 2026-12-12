@@ -163,7 +163,7 @@ is not cancelled.
 
 ### In the compiler
 
-What the Clang prototype does (about 390 lines in Sema plus 30 of diagnostics, 60 in CodeGen, the rest is AST
+What the Clang prototype does (about 390 lines in Sema plus 33 of diagnostics, 50 in CodeGen, the rest is AST
 plumbing):
 
 - **The builtin:** a new expression, rebuilt at every call site like `__builtin_source_location()`. Its uses are
@@ -173,11 +173,11 @@ plumbing):
 - **The stop check:** every `co_await` and `co_yield` expression whose awaiter may stop gets one more
   sub-expression, `await_stopped()`. The static "may stop" test looks for the member and evaluates a `static
   constexpr` one.
-- **The stop path in CodeGen:** a branch through the cleanups, as for `co_return`, to one `coro.stopped` block that
-  calls `return_stopped()` and joins the final suspend point. It is emitted only if the body has an await that may
-  stop.
-- **The diagnostics** for a missing or throwing `return_stopped()` and for an `await_stopped()` that is not
-  convertible to `bool`.
+- **The stop path in CodeGen:** at the suspend point, a call of `return_stopped()`, then a branch through the
+  cleanups to the final suspend point: the code `co_return` generates, without the handlers. It is emitted only for an
+  await that may stop.
+- **The diagnostics** for a missing or throwing `return_stopped()`, for an `await_stopped()` that is not convertible
+  to `bool`, and for an awaiter of `initial_suspend()` or `final_suspend()` that may stop.
 - **Tests:** Sema lit tests for both rules, a CodeGen test of the stop path, and a PCH round trip that also checks
   the generated code of both.
 
@@ -207,6 +207,43 @@ The diff of `mp_coro` against `main`, without the emulation:
   group semantics described above; **new `when_any.h`**.
 - **New `experimental/stdexec.h`:** senders in a task and a task as a sender (needs stdexec), described below.
 
+## What existing code has to change
+
+### Nothing that compiles today changes meaning
+
+- The compiler asks for the new members only where they are declared: `await_stopped()` on an awaiter,
+  `return_stopped()` and `context()` on a promise. A program that declares none of them gets the same code as today.
+  An awaiter that already has a member named `await_stopped` for another purpose would change meaning; the `await_`
+  prefix belongs to the protocol, as `await_ready` does. A promise with an unrelated `context()` is asked for it only
+  where `std::current_coroutine_context()` is evaluated, which no existing code does, and a result that does not
+  convert to the parameter's type is diagnosed.
+- No ABI change: the frame layout, `std::coroutine_handle` and every existing signature stay. A function that adopts
+  the context parameter changes its own signature, as adding any parameter does.
+- The protocols of `std::execution` stay: `unhandled_stopped()`, `as_awaitable`, `allocator_arg_t`. The await-time
+  environment is the one of `std::execution` (`get_env`, `get_stop_token`, `get_allocator`); with a standard library
+  that ships them, `mp-coro/env.h` only names the `std::` entities, so no call is ambiguous.
+- A coroutine type that adopts nothing still works with the new one. It creates a `mp_coro::task` by passing a
+  `frame_context` explicitly, and awaits one that may stop through `stopped_as_optional`; awaiting it directly is a
+  compile error, not a lost stop.
+
+### What a coroutine framework adds
+
+The rows are independent; a framework takes the ones it needs.
+
+| To | Its promise adds | Its task's awaiter adds |
+| --- | --- | --- |
+| allocate its frames from the caller's context | a constructor or `operator new` that finds the `frame_context` among the parameters, and an `operator delete` that reads the footer: the mix-in `detail::frame_context_promise`, reusable as is | |
+| pass its context on to the coroutines it creates | `context()` | |
+| give a stop token to what it awaits | `get_env()` answering `get_stop_token` (and `get_allocator`), as `std::execution::task`'s promise already does | |
+| be cancelled by whoever awaits it | | an `await_suspend` that takes `std::coroutine_handle<P>` instead of `std::coroutine_handle<>`, reads `get_stop_token(get_env(h.promise()))` and hands the token to its own promise |
+| complete as stopped | `return_stopped()`, which records the stop | `await_stopped()`, which reads it |
+
+For `mp_coro::task` this is the whole change of `task.h` without the emulation: two base classes, the constructor,
+an `await_suspend` that became a template with three lines that hand the token on, and a one-line `await_stopped()`
+(`git diff main -- src/include/mp-coro/task.h`). The rest of the branch is new library (the stop token types until
+the standard library ships them, the leaves and adaptors, the group semantics of `when_all` and `when_any`), not
+adaptation. A user's coroutine changes by one parameter in its declaration, and its call sites do not change.
+
 ## Integration with `std::execution`
 
 - **Awaiting a sender in a task.** The sender's awaiter records `set_stopped()` in itself and resumes the coroutine;
@@ -226,13 +263,8 @@ The diff of `mp_coro` against `main`, without the emulation:
   completion frame comes from the same memory. Ian Petersen's draft D4471R0, as we read it, also allocates at
   `connect`, but only for functions returning `std::execution::function`, which are not promise-based coroutines.
 - **`std::execution::task` (C++26)** implements `unhandled_stopped()` and keeps working unchanged: the awaiter signal
-  adds a protocol and removes none. It could adopt the new one by adding `return_stopped()` and a sender awaiter that
-  resumes and reports through `await_stopped()`; its `operator new` already sees the coroutine's arguments, so it could
-  recognize a `frame_context` among them and users would stop forwarding `allocator_arg_t`. What it cannot shed after
-  C++26 is its `Env` template parameter, which also carries the scheduler and the error types; P4089R1 argues that `Env`
-  in the type fragments task types. This experiment shows the frame allocator and the stop token do not need to be in
-  the type. The rest of a single-parameter task, a type-erased scheduler for affinity and `exception_ptr` as the error
-  channel, is what `std::execution::task`'s default environment already provides.
+  adds a protocol and removes none. What it would gain by adopting the new one is in
+  [What `std::execution` gains](#what-stdexecution-gains).
 
 `example/stdexec_interop.cpp` (stdexec 0.11.0 from ConanCenter: `-o "&:with_stdexec=True"`, with a Conan profile
 for the prototype, see [Building with the prototype](#building-with-the-prototype)) shows a stop traveling through
@@ -249,6 +281,51 @@ use `std::execution`'s (`stdexec::when_all(as_sender(a), as_sender(b))`), at the
 operation and the receiver machinery. `test/stdexec_interop_test.cpp` checks that both give the same results in the
 same scenarios (values, a failure, a stop from inside, a stop from another thread, and the two kinds mixed), and
 `bench/group_bench.cpp` measures the price.
+
+## What `std::execution` gains
+
+`std::execution::task` cannot drop what C++26 ships, so this is what it, or a coroutine type designed for
+`std::execution` after it, gains by adopting the two rules.
+
+**Shorter, for the user.**
+
+- No `std::allocator_arg_t, Alloc` pair in every signature and at every call: one parameter in the declaration and
+  nothing at the call site. Its `operator new` already sees the coroutine's arguments, so it can recognize a
+  `frame_context` among them. A chain that drops the context does not compile; today an omitted `allocator_arg_t`
+  silently gives the default allocator.
+- Neither the frame allocator nor the stop token in the type. The `Env` template parameter stays, because it also
+  carries the scheduler and the error types; P4089R1 argues that `Env` in the type fragments task types. The rest of a
+  single-parameter task, a type-erased scheduler for affinity and `exception_ptr` as the error channel, is what the
+  default environment of `std::execution::task` already provides.
+
+**Shorter, for the implementation.** A stop travels up a chain of coroutines because the compiler checks
+`await_stopped()` in each parent. Today each promise does that in `unhandled_stopped()`, which completes its own
+receiver as stopped. A new coroutine type needs only `return_stopped()`, which records a flag, and an awaiter that
+reads it; it needs no `unhandled_stopped()` that forwards the stop to the awaiting coroutine, as the one
+`with_awaitable_senders` gives a promise does.
+
+**Better.**
+
+- A stopped coroutine is resumed and leaves its scopes from the suspend point, as `co_return` does. With
+  `unhandled_stopped()` its body never runs again: the frame is destroyed later by its owner. So only with the rule
+  can a `stopped { }` handler, or asynchronous cleanup (P1662R0), run in the body.
+- A coroutine type that cannot complete as stopped, awaiting something that may stop, is a compile error, for every
+  awaiter that uses the new protocol.
+- A task created in `connect` (`as_sender(factory)`) takes the pipeline's allocator from `get_allocator`, of any
+  allocator type, and gives it on to the senders it awaits; `test/stdexec_interop_test.cpp` counts the frames.
+
+**Faster: to be measured.** Neither design throws on a stop, so the gain over `std::execution::task` is not the
+exception that the emulation pays. What is to be measured, and where:
+
+| Question | Benchmark |
+| --- | --- |
+| A stop through a chain: each level resumed and unwound (the rule) or destroyed from outside (`unhandled_stopped()`) | `cancel_bench`: the columns `mp_coro::task (language)` and `std::execution::task (stdexec)` |
+| The price of cancellation support when no stop happens | `cancel_bench`, the times in parentheses (completed with a value); `context_bench` C |
+| The allocator channel: `allocator_arg_t`, a thread-local, the caller context | `context_bench` A, and E for the frame sizes |
+| A group: the native `when_all`/`when_any` or `std::execution`'s over `as_sender` | `group_bench` |
+
+The `allocator_arg_t` column of `context_bench` uses a task of this experiment, not `std::execution::task`. The results
+go to [Measurements](#measurements); until then nothing here claims a speedup.
 
 ## Compared with Capy and Corosio (Vinnie Falco's design)
 
