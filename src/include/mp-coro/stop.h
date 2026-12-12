@@ -28,11 +28,12 @@
 // With the proposed language rule (MP_CORO_LANG_AWAIT_STOPPED):
 //
 //   - An awaiter may declare `bool await_stopped()`. Before `await_resume()`, the compiler asks it; on true the
-//     coroutine leaves every scope (the destructors run, no `catch` sees it), its promise's `return_stopped()`
-//     runs, and it goes on to `final_suspend`. Its own awaiter then reports the stop to the coroutine awaiting it.
+//     coroutine's promise gets `return_stopped()` (as `co_return;` gives it `return_void()`), the coroutine leaves
+//     every scope (the destructors run, no `catch` sees it) and goes on to `final_suspend`. Its own awaiter then
+//     reports the stop to the coroutine awaiting it.
 //   - Awaiting an awaiter that may stop in a coroutine whose promise has no `return_stopped()` is ill-formed.
 //     An awaiter that cannot stop declares no `await_stopped()`, or a `static constexpr` one returning `false`.
-//   - The stop token is await-time context: the awaiting promise hands its token to what it awaits.
+//   - The stop token is await-time environment: the awaiting promise hands its token to what it awaits.
 //
 // This header has the pieces a library needs on top of that: a cancellation point, the stop token of the
 // enclosing coroutine, an adaptor that handles a stop around one await, a leaf that waits for a stop, and the
@@ -147,7 +148,7 @@ public:
   template<typename A>
   decltype(auto) await_transform(A&& a)
   {
-    // await-time context: what is awaited gets this coroutine's stop token
+    // await-time environment: what is awaited gets this coroutine's stop token
     if constexpr (requires { a.set_stop_token(token_); }) a.set_stop_token(token_);
     if constexpr (requires { await_transform_hook(std::forward<A>(a), *this); }) {
       // another library's awaitables (e.g. senders), through a hook found by argument-dependent lookup

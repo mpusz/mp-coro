@@ -70,10 +70,10 @@ outermost call site.
   that returns a task takes the context as a parameter and passes it on. A root (`main`, a callback, a coroutine of
   another type) passes the context explicitly, as above; `frame_context{}` means `operator new`.
 - **Stopped is a third completion.** When an awaiter reports a stop (its `await_stopped()` returns `true` after the
-  resumption, see [Await time](#await-time-await_stopped-and-return_stopped)), the awaiting coroutine leaves every
-  scope (the destructors run, no `catch` sees it, `catch (...)` included), its promise's `return_stopped()` runs, then
-  `final_suspend`. Its own awaiter then reports the stop to its parent, and so on up to the first adaptor that
-  handles it.
+  resumption, see [Await time](#await-time-await_stopped-and-return_stopped)), the awaiting coroutine's promise gets
+  `return_stopped()`, as `co_return;` gives it `return_void()`; then the coroutine leaves every scope (the destructors
+  run, no `catch` sees it, `catch (...)` included) and goes on to `final_suspend`. Its own awaiter then reports the
+  stop to its parent, and so on up to the first adaptor that handles it.
 - **Nothing to write at the intermediate levels.** `middle` does not test what `leaf` returned for a stop, nor
   forward one: a stop from either `co_await leaf(...)` unwinds it as well. `co_await mp_coro::stop_if_requested` is
   optional: it only makes `middle` itself a place where a requested stop takes effect, before it calls `leaf`.
@@ -102,8 +102,8 @@ outermost call site.
 
 Implemented in Clang, branch
 [`feature/coroutine-context`](https://github.com/mpusz/llvm-project/tree/feature/coroutine-context) of
-`mpusz/llvm-project` (commits `4831687370`, `8a87dec0ac` and `fd9bab9fac`, on LLVM `main` 24.0.0git). The note
-`clang/docs/CoroutineContextPrototype.md` there describes the prototype and lists 13 wording questions it raised.
+`mpusz/llvm-project`. The note `clang/docs/CoroutineContextPrototype.md` there describes the prototype and lists 13
+wording questions it raised.
 
 ### Creation time: `std::current_coroutine_context()`
 
@@ -118,46 +118,25 @@ Implemented in Clang, branch
 - Nothing else changes. The parameter reaches `operator new` and the promise constructor through today's parameter
   preview. It is an ordinary parameter, so the language change alters no ABI; a function that adopts the parameter
   changes its own signature, as adding any parameter does.
-- A later, bigger step could make the parameter implicit; see the next section.
-
-### A later step: an implicit context parameter
-
-With the rule above, every coroutine of the task type declares `frame_context = std::current_coroutine_context()`.
-The examples on this branch show the cost: it is the one line that changes in every coroutine. The parameter could
-instead be implicit:
-
-- The promise type opts in, for example with a member `using context_type = frame_context;`. Every coroutine whose
-  promise declares it gets a hidden parameter of that type, and the promise constructor and `operator new` see it
-  as they see the explicit one today.
-- Every call to such a coroutine from a coroutine passes `promise.context()` of the caller; a root names the context
-  with some explicit form. Because the parameter is keyed on the return type, a call through a function pointer
-  passes it too, which a default argument cannot do.
-
-This is an ABI change, and its scope decides whether it is acceptable:
-
-- **A task type that opts in when it is introduced** changes no existing binary: no function with that return type
-  was compiled without the hidden parameter.
-- **A task type that already shipped cannot opt in later.** Adding the parameter changes the calling convention of
-  every coroutine that returns it, so code compiled before and after the change would not link together. For
-  `std::execution::task`, this means deciding before it ships in an implementation, or never.
-
-Open questions for that paper: how a root and a foreign coroutine name the context; whether the hidden parameter is
-part of the function type (it decides what `std::function<task<int>(int)>` stores); mangling; and what a plain
-function that returns the task type does. A declaration does not say whether the function is a coroutine, so the
-caller cannot tell whether to pass the context. Either such a function gets the hidden parameter too, and then its
-body needs a way to name it in order to pass it on, or it does not, and then a call can pass the context only where the
-definition is visible.
+- Making the parameter implicit is tempting, but not proposed; see
+  [An implicit context parameter](#an-implicit-context-parameter).
 
 ### Await time: `await_stopped()` and `return_stopped()`
 
 - **[expr.await]**: an awaiter may declare `bool await_stopped()`. On every path that would call `await_resume()`
   (`await_ready()` returned `true`, `await_suspend()` returned `false`, or the coroutine was resumed), the generated
-  code first asks `await_stopped()`; the awaiter of `initial_suspend` included, that of `final_suspend` not. When it
-  returns `true`, the coroutine leaves every live scope, running the destructors as `co_return` does, then calls the
-  promise's `return_stopped()` (after the destructors, where `return_value()` runs before them) and goes on to
-  `final_suspend`.
+  code first asks `await_stopped()`. When it returns `true`, the coroutine calls the promise's `return_stopped()`
+  instead of `return_value()` or `return_void()`, at the same moment as they: before it leaves any scope. Then it
+  leaves every live scope, running the destructors as `co_return` does, and goes on to `final_suspend`. A stop is
+  thus `{ p.return_stopped(); goto final-suspend; }` at the suspend point, the form of [stmt.return.coroutine], except
+  that no handler of the body is entered on the way out.
 - An awaiter that cannot stop declares no `await_stopped()`, or a `static constexpr` one that returns `false`; then
   no check is generated.
+- **[dcl.fct.def.coroutine]**: the awaiters of `initial_suspend()` and `final_suspend()` must not be able to stop;
+  if one can, the coroutine is ill-formed. At the final suspend point the coroutine is already complete, so there
+  is nothing left to unwind. At the initial one a stop could skip the body, but that would give every coroutine of
+  the task type a cancellation point its author did not write; a coroutine that wants one at its start writes
+  `co_await stop_if_requested` as its first statement.
 - **[dcl.fct.def.coroutine]**: the optional promise member `return_stopped()`, non-throwing. Awaiting an awaiter that
   may stop in a coroutine whose promise has no `return_stopped()` is **ill-formed**, for the same reason as a missing
   context. Such a coroutine awaits through an adaptor that handles the stop (`stopped_as_optional`), whose awaiter
@@ -171,7 +150,7 @@ definition is visible.
   handlers, P1662R0's `co_using`). Because the stopped coroutine is resumed, both can run in its own body. Today
   `stopped_as_optional` covers one await at a time.
 
-The await-time context itself (the stop token) needs no language rule: the awaiting promise's `await_transform`
+The await-time environment (the stop token) needs no language rule: the awaiting promise's `await_transform`
 hands its token to every awaitable that accepts one. `set_stop_token` is this library's protocol, not a standard one:
 a foreign awaitable that does not accept a token is not cancelled.
 
@@ -281,7 +260,7 @@ Capy sources read at `cppalliance/capy` `b2c6d83` (2026-12-09).
 | --- | --- | --- |
 | Frame allocator channel | one `thread_local memory_resource*`, written by every launcher, by `initial_suspend`'s `await_resume` of every task, and on every resumption by the `ContextAwaitable` machinery; any other `resume()` must go through `safe_resume` | one parameter per call; the promise stores it (one pointer); no thread-local |
 | Freeing a frame | resource pointer in a footer behind the frame | the same footer |
-| Await-time context | `await_context const*` passed to `await_suspend(h, env)`, stored in the child's promise | an `inplace_stop_token` (one pointer) handed to the awaitable by the awaiting promise |
+| Await-time environment | `await_context const*` passed to `await_suspend(h, env)`, stored in the child's promise | an `inplace_stop_token` (one pointer) handed to the awaitable by the awaiting promise |
 | Stopped | not a completion: a stop is a value (`error_code`); each level resumes and returns. The `early-quitter` example (Steve Gerbino) builds an exception-free stop as a separate coroutine type that hands its operations an extra "gate" coroutine frame, walks up to the topmost quitter without resuming the stopped bodies, and turns the stop back into a `canceled` value at the first non-quitter | a third completion: each level is resumed, sees the stop through `await_stopped()`, unwinds and completes as stopped, up to the first handler; no extra frame |
 | Why Capy needs the gate | `await_suspend` gets `std::coroutine_handle<>`, which cannot reach a promise hook | no promise hook is reached through a handle: the leaf calls `resume()` and its awaiter carries the stop; what a library cannot do is resume the body and leave it without an exception, and the language rule does that |
 
@@ -312,38 +291,70 @@ likewise have `_emulated` twins.
 | --- | --- | --- |
 | `std::current_coroutine_context()` in a default argument | `f(x, co_await mp_coro::current_context)` at every call | clean call sites; a plain function that drops the context compiles (a task coroutine without the parameter still does not) |
 | the check of `await_stopped()` after every resumption | the promise's `await_transform` wraps every awaiter that may stop; the wrapper's `await_resume()` checks | only awaits that go through the library's promises are checked |
-| leaving the body, then `return_stopped()` | the wrapper calls `return_stopped()` and throws `stop_unwind`; the promise's `unhandled_exception()` recognizes it by its type | an exception per level, and `return_stopped()` runs before the destructors; a `catch (...)` in the body is entered (the coroutine still completes as stopped, unless the body then throws: then that exception is reported) |
+| `return_stopped()`, then leaving the body | the wrapper calls `return_stopped()` and throws `stop_unwind`; the promise's `unhandled_exception()` recognizes it by its type | an exception per level; a `catch (...)` in the body is entered (the coroutine still completes as stopped, unless the body then throws: then that exception is reported) |
 | ill-formed without `return_stopped()` | a task's `await_resume()` throws `operation_stopped` in a coroutine type that does not ask `await_stopped()` | the compile error |
 
 TODO(results): the cost of the emulation, from the `_emulated` benchmarks.
 
-## The alternative set aside: the frame hook (variant A)
+## Alternatives set aside
 
-`unhandled_stopped()` becomes a core promise hook, reached through a new `std::coroutine_handle<>::set_stopped()`;
-the stopped coroutine is never resumed, its owner destroys the frame, and
-the hook returns the coroutine to run next. This is today's `std::execution` model made a language feature. It was
-set aside even before counting the ABI break that a new entry in the frame would be:
+Designs that were considered and are not proposed, with the reasons.
 
-- the stopped coroutine cannot handle its own stop (no `stopped { }` block, no `co_await` in a handler); only a
-  separate frame or adaptor above it can;
-- "stopped" as the outcome of one await, passed on as the body's own completion, is what draft D4471R0 gives an
-  asynchronous function, and the awaiter signal has the same meaning;
-- the destructors run when the owner destroys the frame, not at the moment of the stop.
+### An implicit context parameter
 
-The choice rests on these differences in what the user can do, not on speed. Its emulation is kept in
-`bench/rejected_variant_a/` only as a column of the benchmarks; it measures library code standing in for a compiler.
-To compare the speed of the two designs, variant A is also implemented in Clang from the same base (branch
-`feature/coroutine-context-frame-hook` of `mpusz/llvm-project` and of `mpusz/mp-coro`), so both can be measured
-against the same unmodified compiler.
+With [the creation-time rule](#creation-time-stdcurrent_coroutine_context), every coroutine of the task type
+declares `frame_context = std::current_coroutine_context()`. The examples on this branch show the cost: it is the one
+line that changes in every coroutine. Making the parameter implicit is tempting, but it is not proposed:
 
-## The alternative set aside: injecting the parameter by reflection
+- The promise type opts in, for example with a member `using context_type = frame_context;`. Every function that
+  returns that task type gets a hidden parameter of that type, a plain function included: a declaration does not say
+  whether the function is a coroutine, so the parameter can follow only the return type. The promise constructor and
+  `operator new` see it as they see the explicit one today.
+- Every call to such a function from a function that has the hidden parameter passes the caller's context:
+  `promise.context()` from a coroutine, its own hidden parameter from a plain function. Nobody names it:
+  `task<int> middle_twice(int x) { return middle(2 * x); }` passes the context on. A call through a function pointer,
+  `std::invoke` or `std::function<task<int>(int)>` passes it too, which a default argument cannot do.
+
+We do not know how to make it work well, because there are cases where it cannot work:
+
+- **A function that returns something holding tasks has no hidden parameter.** `std::optional<task<int>>`,
+  `std::vector<task<int>>`, a struct with a task member, a view: "holds a task" cannot be defined, so the rule follows
+  only the exact return type. Such a function is a root for the tasks it creates.
+- **Generic code breaks the chain where the user cannot reach it.** A group over a range of tasks:
+
+  ```cpp
+  co_await when_all(ids | std::views::transform([](int i) { return middle(i); }) | std::ranges::to<std::vector>());
+  ```
+
+  The lambda returns a task, so it has the hidden parameter. The `operator*` of `transform_view`'s iterator returns a
+  task too and passes its own. `ranges::to` returns a vector and has none to give. The error is reported inside the
+  standard library, and capturing the context in the lambda does not help: the lambda still expects it from its caller.
+
+And every way to force the remaining cases to work is unintuitive:
+
+- the user passes an argument to a parameter the declaration does not show: `middle(i, ctx)` for
+  `task<int> middle(int)`;
+- or a parameter of the context type silently becomes the context of every call in the body.
+
+Either way, whoever reads the code sees neither where the context comes from nor where the chain breaks. The explicit
+rule shows that boundary where it is: `std::current_coroutine_context()` in a lambda that is not a coroutine is
+ill-formed, so the user writes `[ctx = std::current_coroutine_context()](int i) { return middle(i, ctx); }` at
+exactly the place where the context stops flowing by itself.
+
+It would also change the ABI. A task type that opts in when it is introduced changes no existing binary. A task type
+that already shipped cannot opt in later: the parameter changes the calling convention of every function that
+returns it. For `std::execution::task`, this means deciding before it ships in an implementation, or never. Further
+open questions: how a root names the context, whether the hidden parameter is part of the function type, and
+mangling.
+
+### Injecting the context parameter by reflection
 
 Writing `frame_context ctx = std::current_coroutine_context()` in every coroutine is the cost
-[the implicit parameter](#a-later-step-an-implicit-context-parameter) removes. Reflection looks like a way to remove it
-without another language change, so this section assumes more than any reflection paper offers. C++26 reflection
-(P2996, P3096) reads declarations and cannot change them; token injection (P3294) adds new declarations and does not
-edit existing ones. Assume instead a metafunction that adds the whole parameter, default argument included, to a
-coroutine declaration before its first use, so that the user writes only:
+[an implicit parameter](#an-implicit-context-parameter) would remove. Reflection looks like
+a way to remove it without another language change, so this section assumes more than any reflection paper offers.
+C++26 reflection (P2996, P3096) reads declarations and cannot change them; token injection (P3294) adds new
+declarations and does not edit existing ones. Assume instead a metafunction that adds the whole parameter, default
+argument included, to a coroutine declaration before its first use, so that the user writes only:
 
 ```cpp
 [[=mp_coro::with_context]] mp_coro::task<int> leaf(int x);   // becomes leaf(int x, frame_context = ...)
@@ -391,9 +402,65 @@ longer reflection but a new language rule, and spelled out it runs into the foll
 - **Overrides stop matching.** A virtual function declared where the hook was not visible and its override declared
   where it was have different parameter lists.
 
-Restricted enough to work, the hook is [the implicit parameter](#a-later-step-an-implicit-context-parameter) and has
-to answer the same questions (ABI, the function type, mangling). Its rule would be written by each library instead of
-by the standard, so a library could change the signatures of functions it did not write.
+Restricted enough to work, the hook becomes
+[the implicit parameter](#an-implicit-context-parameter), with the same cases where it
+cannot work and the same open questions. Its rule would be written by each library instead of by the standard, so a
+library could change the signatures of functions it did not write.
+
+### The frame hook (variant A)
+
+`unhandled_stopped()` becomes a core promise hook, reached through a new `std::coroutine_handle<>::set_stopped()`;
+the stopped coroutine is never resumed, its owner destroys the frame, and
+the hook returns the coroutine to run next. This is today's `std::execution` model made a language feature. It was
+set aside even before counting the ABI break that a new entry in the frame would be:
+
+- the stopped coroutine cannot handle its own stop (no `stopped { }` block, no `co_await` in a handler); only a
+  separate frame or adaptor above it can;
+- "stopped" as the outcome of one await, passed on as the body's own completion, is what draft D4471R0 gives an
+  asynchronous function, and the awaiter signal has the same meaning;
+- the destructors run when the owner destroys the frame, not at the moment of the stop.
+
+The choice rests on these differences in what the user can do, not on speed. Its emulation is kept in
+`bench/rejected_variant_a/` only as a column of the benchmarks; it measures library code standing in for a compiler.
+To compare the speed of the two designs, variant A is also implemented in Clang from the same base (branch
+`feature/coroutine-context-frame-hook` of `mpusz/llvm-project` and of `mpusz/mp-coro`), so both can be measured
+against the same unmodified compiler.
+
+### A cancellation point at every `co_await`
+
+A coroutine could stop by itself at every resumption at which a stop has been requested, without
+`co_await stop_if_requested` written in its body. Python (asyncio, Trio) and Kotlin (`kotlinx.coroutines`) work this
+way, and it is easy to use. Two cases have to be told apart, because the first already works without it:
+
+- **A stop requested while the coroutine waits for an operation that can be cancelled.** The leaf completes as
+  stopped and every level above it unwinds with no code written by the user (see "Nothing to write at the
+  intermediate levels" above). `stop_if_requested` is only needed in stretches that compute between two awaits, or
+  before new work starts.
+- **A stop requested while an operation that cannot be cancelled runs.** The operation completes normally. Only
+  here would an implicit cancellation point change anything: the coroutine would unwind at the resumption instead of
+  going on.
+
+That gain does not pay for what it costs:
+
+- **The result of a completed operation is lost.** After `co_await db.write(x); journal.record(x);`, a stop at the
+  resumption leaves the write done and its record missing. A coroutine can no longer keep an invariant across two
+  awaits.
+- **The languages that do it need a way out.** Python has `asyncio.shield` and Kotlin `withContext(NonCancellable)`,
+  above all for cleanup code that has to await. The user then marks where a stop must not happen, instead of where it
+  may.
+- **A mistake becomes a correctness bug.** A forgotten explicit cancellation point makes a stop take effect later. A
+  forgotten opt-out of an implicit one corrupts state.
+
+The language rules leave the choice to the task type: they say what happens when an awaiter reports a stop, not
+which awaiters report one. A task type that wants a cancellation point at every `co_await` wraps every awaiter in
+its `await_transform` with one that also reports a stop when `stop_requested()` is true after the resumption. This
+takes a few lines of library code, so the paper describes it as a design choice of the task type, with the arguments
+above. `mp_coro::task` keeps cancellation points explicit.
+
+[Forbidding a stop at `initial_suspend`](#await-time-await_stopped-and-return_stopped) takes nothing away from such a
+task type. A task that should not start once a stop has been requested is handled by the awaiter in the parent: it
+checks the token before it resumes the child and, if a stop has been requested, does not resume it and reports the
+stop itself. The child's frame is then destroyed before its body runs.
 
 ## The stop token
 

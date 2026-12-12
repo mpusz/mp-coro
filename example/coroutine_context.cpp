@@ -141,7 +141,7 @@ void creation_time_context()
 {
   guard g{"worker " + std::to_string(depth)};
   if (depth == 0) {
-    co_await mp_coro::stop_if_requested;  // stop requested: this coroutine leaves every scope, then return_stopped()
+    co_await mp_coro::stop_if_requested;  // stop requested: return_stopped(), then every scope is left
     co_return 0;
   }
   co_return co_await worker(depth - 1) + 1;  // a stopped child stops this coroutine too

@@ -27,9 +27,9 @@
 //   MP_CORO_LANG_COROUTINE_CONTEXT  `std::current_coroutine_context()`: in a default argument, the calling
 //                                   coroutine's `promise.context()`. Prototype spelling:
 //                                   `__builtin_current_coroutine_context()`.
-//   MP_CORO_LANG_AWAIT_STOPPED      an awaiter may declare `bool await_stopped()`; on true the coroutine leaves every
-//                                   scope (no handler sees it) and its promise's `return_stopped()` runs. A coroutine
-//                                   whose promise has no `return_stopped()` cannot await such an awaiter.
+//   MP_CORO_LANG_AWAIT_STOPPED      an awaiter may declare `bool await_stopped()`; on true the coroutine's promise gets
+//                                   `return_stopped()` and the coroutine leaves every scope (no handler sees it). A
+//                                   coroutine whose promise has no `return_stopped()` cannot await such an awaiter.
 //
 // Both default to 1 with the Clang prototype (mpusz/llvm-project, branch `feature/coroutine-context`) and to 0
 // elsewhere; either can be forced with `-D...=0` (or `=1`). With 0, the library emulates the rule: every such piece of

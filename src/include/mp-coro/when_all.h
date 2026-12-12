@@ -234,7 +234,7 @@ struct group_awaitable {
     return awaiter{{*this}};
   }
 
-  /// Await-time context, bound by the awaiting coroutine's promise: a stop requested there stops every operation.
+  /// Await-time environment, bound by the awaiting coroutine's promise: a stop requested there stops every operation.
   void set_stop_token(inplace_stop_token token) noexcept { stop_token_ = token; }
 
 private:

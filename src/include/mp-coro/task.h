@@ -91,7 +91,7 @@ public:
     }
   };
 
-  /// Await-time context, bound by the awaiting coroutine's promise.
+  /// Await-time environment, bound by the awaiting coroutine's promise.
   void set_stop_token(inplace_stop_token token) const noexcept { handle_->promise().set_stop_token(token); }
 
   auto operator co_await() const& noexcept
