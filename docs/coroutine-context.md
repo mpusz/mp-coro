@@ -81,10 +81,13 @@ The example is `mp_coro` code. Its properties come from two places.
 
 **From the proposed rules** (any coroutine type that adopts them):
 
-- **The context flows by itself.** `std::current_coroutine_context()` in a default argument is the calling
-  coroutine's context, so the call sites name nothing. Written in a function that is not a coroutine it is
-  ill-formed: a plain function that returns a task takes the context as a parameter and passes it on. A root (`main`,
-  a callback, a coroutine of another type) passes the context explicitly, as above.
+- **The context flows by itself.** `std::current_coroutine_context()` in a default argument is evaluated at each
+  call site, as `std::source_location::current()` is: called from a coroutine, it is that coroutine's context, so the
+  call sites name nothing. It may be written in the declaration of any function, a plain function that returns a task
+  included (`task<int> middle_twice(int x, frame_context ctx = std::current_coroutine_context())`); what has to be a
+  coroutine is the call site that uses the default. A call that uses it where no coroutine encloses the call is
+  ill-formed, so there the caller passes the context explicitly: a root (`main`, a callback, a coroutine of another
+  type) as above, a plain function the context it received.
 - **Stopped is a third completion.** When an awaiter reports a stop (its `await_stopped()` returns `true` after the
   resumption, see [Await time](#await-time-await_stopped-and-return_stopped)), the awaiting coroutine's promise gets
   `return_stopped()`, as `co_return;` gives it `return_void()`; then the coroutine leaves every scope (the destructors
@@ -138,9 +141,13 @@ wording questions it raised.
 - **[support.coroutine]**: like `std::source_location::current()`, in a default argument it is evaluated at the call
   site. There it is `promise.context()` of the coroutine that encloses the call, converted to the parameter's type.
   Written directly in a coroutine body it is that coroutine's `promise.context()`.
-- Anywhere else where it is potentially evaluated, it is **ill-formed**: in a function that is not a coroutine, a
-  lambda inside a coroutine included (a lambda that is itself a coroutine uses its own promise). A context silently
-  lost would make the feature pointless. Default arguments do not survive a function pointer, `std::invoke`,
+- Evaluated where no coroutine encloses it, it is **ill-formed**: a call in a function that is not a coroutine that
+  uses such a default argument, a call in a lambda inside a coroutine included (a lambda that is itself a coroutine
+  uses its own promise), or the expression written directly in the body of a function that is not a coroutine.
+  Writing it as a default argument is allowed in the declaration of any function; only its use is checked. A plain
+  function may therefore declare the parameter with this default: called from a coroutine it gets that coroutine's
+  context, called from elsewhere it needs an explicit argument. A context silently lost would make the feature
+  pointless. Default arguments do not survive a function pointer, `std::invoke`,
   `std::function` or `std::bind`; there the context is passed explicitly anyway.
 - **[dcl.fct.def.coroutine]**: the optional promise member `context()`.
 - Nothing else changes. The parameter reaches `operator new` and the promise constructor through today's parameter
@@ -284,7 +291,7 @@ what the proposal implies for any new coroutine type, the third what `mp_coro::t
 
 | Case | Under the proposal | In `mp_coro` | Tested in |
 | --- | --- | --- | --- |
-| An old coroutine creates a new one | `std::current_coroutine_context()` is ill-formed there (no `context()`), so it passes the context explicitly | `f(x, frame_context{})` for `operator new`, or `frame_context{&r}` | `example/stdexec_interop.cpp` (`std_task_awaiting_task`) |
+| An old coroutine creates a new one | a call there cannot use the default argument `std::current_coroutine_context()` (the promise has no `context()`), so it passes the context explicitly | `f(x, frame_context{})` for `operator new`, or `frame_context{&r}` | `example/stdexec_interop.cpp` (`std_task_awaiting_task`) |
 | An old coroutine awaits an awaiter that cannot stop | as today: a value or an exception | | |
 | An old coroutine awaits an awaiter that may stop | ill-formed (no `return_stopped()`), not a stop lost at run time | it awaits `stopped_as_optional(t)`, which cannot stop, or, if its promise has `unhandled_stopped()`, the task's sender: `co_await as_sender(t)`. In the emulation a run-time error instead: `await_resume()` throws `operation_stopped` | `test/coroutine_context_test.cpp`, `example/stdexec_interop.cpp` |
 | An old coroutine whose promise has `get_env()` awaits a new one | the new one may read the stop token by the protocol of `std::execution` | the task takes it: an `inplace_stop_token` as is, another token type (`std::stop_token`, stdexec's) through a forwarding `inplace_stop_source` | `a_task_reads_the_stop_token_of_another_coroutine_type` |
@@ -640,8 +647,8 @@ And every way to force the remaining cases to work is unintuitive:
 - or a parameter of the context type silently becomes the context of every call in the body.
 
 Either way, whoever reads the code sees neither where the context comes from nor where the chain breaks. The explicit
-rule shows that boundary where it is: `std::current_coroutine_context()` in a lambda that is not a coroutine is
-ill-formed, so the user writes `[ctx = std::current_coroutine_context()](int i) { return middle(i, ctx); }` at
+rule shows that boundary where it is: a call in a lambda that is not a coroutine cannot use the default argument, so
+the user writes `[ctx = std::current_coroutine_context()](int i) { return middle(i, ctx); }` at
 exactly the place where the context stops flowing by itself.
 
 It would also change the ABI. A task type that opts in when it is introduced changes no existing binary. A task type
@@ -691,7 +698,7 @@ longer reflection but a new language rule, and spelled out it runs into the foll
 
 - **A declaration does not say whether the function is a coroutine.** Only the body does. The hook would also change
   a plain function that returns a task, such as `middle_twice` in `example/coroutine_context.cpp`, and that function
-  must pass the context on: `std::current_coroutine_context()` is ill-formed outside a coroutine, and the parameter
+  must pass the context on: its calls cannot use the default argument outside a coroutine, and the parameter
   has no name the user could write. The hook would have to inject a name as well, an identifier in the user's scope
   that the user never declared.
 - **It reaches generic code, the standard library's included.** Every function that returns `task<int>` includes the
