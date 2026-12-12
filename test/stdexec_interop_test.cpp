@@ -28,6 +28,7 @@
 #include <exec/when_any.hpp>
 #include <mp-coro/experimental/stdexec.h>
 #include <mp-coro/inplace_stop_token.h>
+#include <mp-coro/spawn.h>
 #include <mp-coro/stop.h>
 #include <mp-coro/sync_await.h>
 #include <mp-coro/task.h>
@@ -418,6 +419,159 @@ void a_stop_of_the_pipeline_reaches_a_sender_awaited_in_a_task()
   }
 }
 
+// ---- the library's tools against the standard counterparts (docs/coroutine-context.md, "The library's tools
+// against `std::execution`"): the same behavior, or the known difference
+
+task<int> compares_the_stop_tokens(mp_coro::inplace_stop_source* src, CALLER_CONTEXT)
+{
+  const auto ours = co_await mp_coro::get_stop_token;
+  const auto standard = co_await stdexec::read_env(stdexec::get_stop_token);
+  CHECK(ours.stop_possible() && standard.stop_possible());
+  CHECK(!ours.stop_requested() && !standard.stop_requested());
+  src->request_stop();
+  CHECK(ours.stop_requested() && standard.stop_requested());  // both see the same request
+  co_return 1;
+}
+
+void read_env_gives_the_same_stop_token()
+{
+  mp_coro::inplace_stop_source src;
+  const auto r = mp_coro::sync_await(compares_the_stop_tokens(&src, frame_context{}), src.get_token());
+  CHECK(r && *r == 1);  // the task never reaches a cancellation point after the request
+}
+
+task<int> compares_stopped_as_optional(CALLER_CONTEXT)
+{
+  const auto ours_value = co_await mp_coro::stopped_as_optional(value_of WITH_CONTEXT(42));
+  const auto std_value = co_await stdexec::stopped_as_optional(as_sender(value_of WITH_CONTEXT(42)));
+  CHECK(ours_value && std_value && *ours_value == 42 && *std_value == 42);
+
+  const auto ours_stopped = co_await mp_coro::stopped_as_optional(stops_by_itself WITH_CONTEXT());
+  const auto std_stopped = co_await stdexec::stopped_as_optional(as_sender(stops_by_itself WITH_CONTEXT()));
+  CHECK(!ours_stopped && !std_stopped);
+
+  int errors = 0;
+  try {
+    (void)co_await mp_coro::stopped_as_optional(fails WITH_CONTEXT());
+  } catch (const std::runtime_error&) {
+    ++errors;
+  }
+  try {
+    (void)co_await stdexec::stopped_as_optional(as_sender(fails WITH_CONTEXT()));
+  } catch (const std::runtime_error&) {
+    ++errors;
+  }
+  CHECK(errors == 2);  // an exception passes through both
+  co_return 0;
+}
+
+void std_stopped_as_optional_gives_the_same_result()
+{
+  CHECK(mp_coro::sync_await(compares_stopped_as_optional(frame_context{})) == 0);
+}
+
+// The known difference: the standard adaptor needs a value type, `mp_coro`'s takes `void` too. stdexec rejects
+// `stdexec::stopped_as_optional(stdexec::just())` with a hard error ("sender must have exactly one value completion
+// with at least one argument"), not a constraint, so it cannot be checked here.
+
+task<void> sets(int* out, int v, CALLER_CONTEXT)
+{
+  *out = v;
+  co_return;
+}
+
+task<void> stops_without_a_value(int* out, CALLER_CONTEXT)
+{
+  co_await stdexec::just_stopped();
+  *out = -1;  // never reached
+}
+
+void sync_wait_gives_the_same_result()
+{
+  // a value: `mp_coro` gives `optional<int>` (a task may stop), the standard `optional<tuple<int>>`
+  const auto ours = mp_coro::sync_await(value_of(42, frame_context{}));
+  const auto standard = stdexec::sync_wait(as_sender(value_of(42, frame_context{})));
+  CHECK(ours && standard && *ours == 42 && std::get<0>(*standard) == 42);
+
+  // stopped by itself: an empty optional in both
+  CHECK(!mp_coro::sync_await(stops_by_itself(frame_context{})));
+  CHECK(!stdexec::sync_wait(as_sender(stops_by_itself(frame_context{}))));
+
+  // an exception: rethrown by both
+  int errors = 0;
+  try {
+    (void)mp_coro::sync_await(fails(frame_context{}));
+  } catch (const std::runtime_error&) {
+    ++errors;
+  }
+  try {
+    (void)stdexec::sync_wait(as_sender(fails(frame_context{})));
+  } catch (const std::runtime_error&) {
+    ++errors;
+  }
+  CHECK(errors == 2);
+
+  // a stop requested through the root's token: an empty optional in both
+  mp_coro::inplace_stop_source ours_src;
+  ours_src.request_stop();
+  CHECK(!mp_coro::sync_await(waits_for_stop(frame_context{}), ours_src.get_token()));
+  stdexec::inplace_stop_source std_src;
+  std_src.request_stop();
+  CHECK(!stdexec::sync_wait(stdexec::write_env(as_sender(waits_for_stop(frame_context{})),
+                                               stdexec::prop{stdexec::get_stop_token, std_src.get_token()})));
+}
+
+void std_spawn_with_a_scope_behaves_the_same()
+{
+  // `mp_coro::spawn` has no scope and terminates on an exception; the standard `spawn` needs a scope that someone
+  // joins and rejects a sender that may fail, so `upon_error` terminates as `mp_coro`'s does.
+  const auto terminating = [](std::exception_ptr) noexcept { std::terminate(); };
+
+  int ours = 0;
+  mp_coro::spawn(sets(&ours, 1, frame_context{}));
+  int standard = 0;
+  stdexec::counting_scope scope;
+  stdexec::spawn(as_sender(sets(&standard, 1, frame_context{})) | stdexec::upon_error(terminating), scope.get_token());
+
+  // stopped: both just end
+  int ours_stopped = 0;
+  mp_coro::spawn(stops_without_a_value(&ours_stopped, frame_context{}));
+  int std_stopped = 0;
+  stdexec::spawn(as_sender(stops_without_a_value(&std_stopped, frame_context{})) | stdexec::upon_error(terminating),
+                 scope.get_token());
+
+  stdexec::sync_wait(scope.join());
+  CHECK(ours == 1 && standard == 1);
+  CHECK(ours_stopped == 0 && std_stopped == 0);
+}
+
+void let_value_creates_the_task_from_the_pipeline_allocator()
+{
+  // `as_sender(factory)` against its composition from standard pieces: the task is created when the pipeline runs,
+  // from the pipeline's allocator, in both
+  const auto run = [](auto sender, counting_resource& res) {
+    stdexec::inplace_stop_source src;
+    const auto r = stdexec::sync_wait(
+      stdexec::write_env(std::move(sender), stdexec::env{stdexec::prop{stdexec::get_allocator, pmr_allocator(&res)},
+                                                         stdexec::prop{stdexec::get_stop_token, src.get_token()}}));
+    CHECK(r && std::get<0>(*r) == 7);
+  };
+
+  counting_resource ours;
+  run(as_sender([&](frame_context c) { return creates_a_child(&ours, c); }), ours);
+  counting_resource standard;
+  run(stdexec::read_env(stdexec::get_allocator) | stdexec::let_value([&](const pmr_allocator& a) {
+        return as_sender(creates_a_child(&standard, frame_context{a.resource()}));
+      }),
+      standard);
+
+  // the same three frames in both, all from the pipeline's resource: the operation's completion frame (`as_sender(t)`
+  // takes it from the receiver's allocator, which `let_value` passes on), the task, its child
+  CHECK(ours.allocations == 3);
+  CHECK(standard.allocations == 3);
+  CHECK(ours.live == 0 && standard.live == 0);
+}
+
 // The awaiter of a sender reports a stop only if the sender may complete with `set_stopped()`.
 static_assert(!mp_coro::may_stop<mp_coro::experimental::sender_awaiter<decltype(stdexec::just(1))>>);
 static_assert(mp_coro::may_stop<mp_coro::experimental::sender_awaiter<decltype(stdexec::just_stopped())>>);
@@ -470,5 +624,10 @@ int main()
   any_allocator_of_the_pipeline_allocates_the_frames();
   a_stop_of_the_pipeline_reaches_a_sender_awaited_in_a_task();
   a_sender_that_cannot_stop_needs_no_stop_hook();
+  read_env_gives_the_same_stop_token();
+  std_stopped_as_optional_gives_the_same_result();
+  sync_wait_gives_the_same_result();
+  std_spawn_with_a_scope_behaves_the_same();
+  let_value_creates_the_task_from_the_pipeline_allocator();
   std::puts("stdexec_interop_test: all passed");
 }
