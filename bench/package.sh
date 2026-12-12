@@ -23,7 +23,7 @@ cmake --preset "$preset"
 grep -q '^MP_CORO_COROUTINE_LANGUAGE_RULES:INTERNAL=1' build/coro-context-bench-23/CMakeCache.txt ||
   { echo "the compiler does not implement the language rules: is the profile the prototype's?" >&2; exit 1; }
 targets=(halo_check context_bench context_bench_emulated cancel_bench cancel_bench_emulated group_bench
-         group_bench_emulated)
+         group_bench_emulated interface_bench interface_bench_emulated)
 cmake --build --preset "$preset-release" --target "${targets[@]}"
 
 bin_dir=build/coro-context-bench-23/bench/Release

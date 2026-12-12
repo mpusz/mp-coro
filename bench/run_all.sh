@@ -84,7 +84,8 @@ if run "$here/bin/halo_check" > "$results/halo_check.txt" 2>&1; then echo "  ok"
   echo "  FAILED (exit $?), see $results/halo_check.txt"; fi
 
 # ---- the benchmarks, interleaved ----
-benches=(context_bench context_bench_emulated cancel_bench cancel_bench_emulated group_bench group_bench_emulated)
+benches=(context_bench context_bench_emulated cancel_bench cancel_bench_emulated group_bench group_bench_emulated
+         interface_bench interface_bench_emulated)
 for r in $(seq 1 "$repeat"); do
   for b in "${benches[@]}"; do
     printf 'run %d/%d  %-24s' "$r" "$repeat" "$b"
