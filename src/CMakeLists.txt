@@ -46,6 +46,7 @@ add_library(mp-coro INTERFACE
     include/mp-coro/async.h
     include/mp-coro/concepts.h
     include/mp-coro/coro_handle.h
+    include/mp-coro/env.h
     include/mp-coro/experimental/stdexec.h
     include/mp-coro/frame_context.h
     include/mp-coro/generator.h

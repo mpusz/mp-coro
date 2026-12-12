@@ -234,9 +234,6 @@ struct group_awaitable {
     return awaiter{{*this}};
   }
 
-  /// Await-time environment, bound by the awaiting coroutine's promise: a stop requested there stops every operation.
-  void set_stop_token(inplace_stop_token token) noexcept { stop_token_ = token; }
-
 private:
   struct awaiter_base {
     struct forward_stop {
@@ -245,6 +242,8 @@ private:
     };
 
     group_awaitable& awaitable;
+    // await-time environment: the awaiting coroutine's stop token; a stop requested there stops every operation
+    awaiting_stop_token parent{};
     // in the awaiting frame, for as long as the operations run
     inplace_stop_source stop_source{};
     std::optional<inplace_stop_callback<forward_stop>> on_stop{};
@@ -254,11 +253,13 @@ private:
       TRACE_FUNC();
       return awaitable.sync_.is_ready();
     }
-    bool await_suspend(std::coroutine_handle<> handle)
+    template<typename P>
+    bool await_suspend(std::coroutine_handle<P> handle)
     {
       TRACE_FUNC();
       awaitable.sync_.set_stop_source(stop_source);
-      if (awaitable.stop_token_.stop_possible()) on_stop.emplace(awaitable.stop_token_, forward_stop{&awaitable.sync_});
+      if constexpr (awaiting_stop_token::has_env<P>) parent.bind(handle.promise());
+      if (parent.get().stop_possible()) on_stop.emplace(parent.get(), forward_stop{&awaitable.sync_});
       start_all_tasks(awaitable.tasks_, awaitable.sync_, stop_source.get_token());
       return awaitable.sync_.set_continuation(handle);
     }
@@ -266,7 +267,7 @@ private:
     [[nodiscard]] bool group_stopped() const noexcept
     {
       if constexpr (MayStop)
-        return awaitable.sync_.group_stopped(awaitable.tasks_, awaitable.stop_token_);
+        return awaitable.sync_.group_stopped(awaitable.tasks_, parent.get());
       else
         return false;
     }
@@ -289,7 +290,6 @@ private:
 
   T tasks_;
   Sync sync_{tasks_size(tasks_)};
-  inplace_stop_token stop_token_{};
 };
 
 }  // namespace detail

@@ -24,6 +24,7 @@
 // Built twice when the compiler implements the language rules: as is, and with the library's emulation forced
 // (`MP_CORO_LANG_...=0`); with other compilers only the emulation is built.
 
+#include <mp-coro/env.h>
 #include <mp-coro/frame_context.h>
 #include <mp-coro/spawn.h>
 #include <mp-coro/stop.h>
@@ -31,6 +32,7 @@
 #include <mp-coro/task.h>
 #include <mp-coro/when_all.h>
 #include <mp-coro/when_any.h>
+#include <atomic>
 #include <chrono>
 #include <coroutine>
 #include <cstdio>
@@ -39,6 +41,7 @@
 #include <mutex>
 #include <optional>
 #include <stdexcept>
+#include <stop_token>
 #include <string>
 #include <thread>
 #include <type_traits>
@@ -483,6 +486,117 @@ void a_spawned_operation_may_stop()
   CHECK((events == std::vector<std::string>{"~self-stopping"}));
 }
 
+// ---- the await-time environment: the protocol of `std::execution`, in both directions ----
+
+// A leaf written only against the protocol of `std::execution`, as one written for `std::execution::task` would be:
+// it reads `get_stop_token(get_env(h.promise()))` and knows nothing of this library's promises.
+class standard_leaf {
+  struct on_stop {
+    standard_leaf* self;
+    void operator()() const noexcept
+    {
+      self->stopped_ = true;
+      // whoever comes second (this callback or `await_suspend`) resumes the coroutine
+      if (self->state_.exchange(fired, std::memory_order_acq_rel) == suspended) self->handle_.resume();
+    }
+  };
+  using token_type = mp_coro::inplace_stop_token;  // also the stop token of `std::execution::task`
+  enum : int { initial, suspended, fired };
+  std::atomic<int> state_{initial};
+  bool stopped_ = false;
+  std::coroutine_handle<> handle_;
+  std::optional<mp_coro::stop_callback_for_t<token_type, on_stop>> callback_;
+public:
+  standard_leaf() = default;
+  standard_leaf(standard_leaf&&) = delete;
+
+  static constexpr bool await_ready() noexcept { return false; }
+  template<typename P>
+  bool await_suspend(std::coroutine_handle<P> h) noexcept
+  {
+    handle_ = h;
+    const token_type token = mp_coro::get_stop_token(mp_coro::get_env(h.promise()));
+    if (token.stop_possible()) callback_.emplace(token, on_stop{this});
+    return state_.exchange(suspended, std::memory_order_acq_rel) != fired;  // false: stop already requested
+  }
+  [[nodiscard]] bool await_stopped() const noexcept { return stopped_; }
+  static constexpr void await_resume() noexcept {}
+};
+
+task<int> awaits_standard_leaf(CALLER_CONTEXT)
+{
+  trace t("standard leaf");
+  co_await standard_leaf{};
+  co_return 0;  // never reached
+}
+
+void a_standard_awaiter_reads_the_stop_token_of_a_task()
+{
+  {
+    inplace_stop_source src;
+    src.request_stop();
+    CHECK(!mp_coro::sync_await(awaits_standard_leaf(frame_context{}), src.get_token()));
+  }
+  for (int i = 0; i < 200; ++i) {
+    inplace_stop_source src;
+    std::thread stopper([&] { src.request_stop(); });
+    const auto r = mp_coro::sync_await(awaits_standard_leaf(frame_context{}), src.get_token());
+    stopper.join();
+    CHECK(!r);
+  }
+}
+
+// A coroutine type of another library, whose environment has a `std::stop_token`: a task awaited there reads that
+// token and forwards it to an `inplace_stop_token` of its own.
+struct foreign {
+  struct env {
+    std::stop_token token;
+    [[nodiscard]] std::stop_token query(mp_coro::get_stop_token_t) const noexcept { return token; }
+  };
+  struct promise_type {
+    std::stop_token token;
+    std::optional<bool> completed_with_value;
+    explicit promise_type(const std::stop_token& t) : token(t) {}
+    foreign get_return_object() { return {std::coroutine_handle<promise_type>::from_promise(*this)}; }
+    static std::suspend_never initial_suspend() noexcept { return {}; }
+    static std::suspend_always final_suspend() noexcept { return {}; }
+    void return_value(bool v) { completed_with_value = v; }
+    [[noreturn]] static void unhandled_exception() { std::terminate(); }
+    [[nodiscard]] env get_env() const noexcept { return {token}; }
+  };
+  std::coroutine_handle<promise_type> h;
+};
+
+foreign foreign_caller(std::stop_token)
+{
+  // this promise has neither a context to give nor `return_stopped()`: the stop is handled around the await
+  const auto r = co_await mp_coro::stopped_as_optional(awaits_waiter(frame_context{}));
+  co_return r.has_value();
+}
+
+void a_task_reads_the_stop_token_of_another_coroutine_type()
+{
+  {
+    events.clear();
+    std::stop_source src;
+    const foreign f = foreign_caller(src.get_token());  // runs until the leaf suspends
+    CHECK(!f.h.done());
+    src.request_stop();  // the chain unwinds on this thread, inside `request_stop()`
+    CHECK(f.h.done());
+    CHECK(f.h.promise().completed_with_value == false);
+    CHECK((events == std::vector<std::string>{"~waiter"}));
+    f.h.destroy();
+  }
+  {
+    std::stop_source src;
+    src.request_stop();  // already requested: the leaf does not suspend
+    const foreign f = foreign_caller(src.get_token());
+    CHECK(f.h.done());
+    CHECK(f.h.promise().completed_with_value == false);
+    f.h.destroy();
+  }
+}
+
 #if !MP_CORO_LANG_AWAIT_STOPPED && !MP_CORO_DETAIL_HAS_COROUTINE_CONTEXT_PROTOTYPE
 // WORKAROUND(no compiler support): a coroutine type that does not ask `await_stopped()` gets an exception. With the
 // language, awaiting a task in a coroutine whose promise has no `return_stopped()` does not compile, and a compiler
@@ -543,6 +657,8 @@ int main()
   when_any_the_awaiting_coroutine_stop_token_stops_the_group();
   when_any_of_a_range();
   a_spawned_operation_may_stop();
+  a_standard_awaiter_reads_the_stop_token_of_a_task();
+  a_task_reads_the_stop_token_of_another_coroutine_type();
 #if !MP_CORO_LANG_AWAIT_STOPPED && !MP_CORO_DETAIL_HAS_COROUTINE_CONTEXT_PROTOTYPE
   emulation_a_coroutine_without_return_stopped_gets_an_exception();
 #endif

@@ -91,13 +91,14 @@ public:
     }
   };
 
-  /// Await-time environment, bound by the awaiting coroutine's promise.
+  /// For a root that drives the awaiter itself, with no awaiting coroutine to read the stop token from. An awaiting
+  /// coroutine's environment, if it has one, replaces it.
   void set_stop_token(inplace_stop_token token) const noexcept { handle_->promise().set_stop_token(token); }
 
   auto operator co_await() const& noexcept
   {
     TRACE_FUNC();
-    return awaiter(*handle_);
+    return awaiter{*handle_, {}};
   }
 
   auto operator co_await() const&& noexcept
@@ -114,12 +115,13 @@ public:
         return std::move(this->handle.promise()).get();
       }
     };
-    return rvalue_awaiter({*handle_});
+    return rvalue_awaiter({*handle_, {}});
   }
 
 private:
   struct awaiter {
     std::coroutine_handle<promise_type> handle;
+    detail::awaiting_stop_token token{};  // await-time environment: the awaiting coroutine's stop token
 
     [[nodiscard]] bool await_ready() const noexcept
     {
@@ -127,9 +129,14 @@ private:
       return handle.done();
     }
 
-    [[nodiscard]] std::coroutine_handle<> await_suspend(std::coroutine_handle<> h) const noexcept
+    template<typename P>
+    [[nodiscard]] std::coroutine_handle<> await_suspend(std::coroutine_handle<P> h)
     {
       TRACE_FUNC();
+      if constexpr (detail::awaiting_stop_token::has_env<P>) {
+        token.bind(h.promise());
+        handle.promise().set_stop_token(token.get());
+      }
       handle.promise().continuation = h;
       return handle;
     }

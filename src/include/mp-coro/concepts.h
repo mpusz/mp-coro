@@ -57,17 +57,33 @@ template<typename T>
 concept suspend_return_type =
   std::is_void_v<T> || std::is_same_v<T, bool> || specialization_of<T, std::coroutine_handle>;
 
+// `await_suspend` that takes one handle type
+template<typename T>
+concept suspends_with_declared_handle =
+  requires(T&& t, decltype(func_arg(&std::remove_reference_t<T>::await_suspend)) suspend_arg) {
+    {
+      suspend_arg
+    } -> std::convertible_to<std::coroutine_handle<>>;  // TODO Why gcc does not inherit from `std::coroutine_handle<>`?
+    { std::forward<T>(t).await_suspend(suspend_arg) } -> suspend_return_type;
+  };
+
+// A promise type no awaiter knows: an `await_suspend` that is a template over the awaiting promise accepts it unless
+// it requires something of the promise.
+struct any_promise {};
+
+// `await_suspend` that is a template over the awaiting promise (it reads the promise's environment, for example)
+template<typename T>
+concept suspends_with_any_handle = requires(T&& t, std::coroutine_handle<any_promise> h) {
+  { std::forward<T>(t).await_suspend(h) } -> suspend_return_type;
+};
+
 }  // namespace detail
 
 template<typename T>
-concept awaiter = requires(T&& t, decltype(detail::func_arg(&std::remove_reference_t<T>::await_suspend)) suspend_arg) {
+concept awaiter = requires(T&& t) {
   { std::forward<T>(t).await_ready() } -> std::convertible_to<bool>;
-  {
-    suspend_arg
-  } -> std::convertible_to<std::coroutine_handle<>>;  // TODO Why gcc does not inherit from `std::coroutine_handle<>`?
-  { std::forward<T>(t).await_suspend(suspend_arg) } -> detail::suspend_return_type;
   std::forward<T>(t).await_resume();
-};
+} && (detail::suspends_with_declared_handle<T> || detail::suspends_with_any_handle<T>);
 
 template<typename T, typename Value>
 concept awaiter_of = awaiter<T> && requires(T&& t) {

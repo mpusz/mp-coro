@@ -33,7 +33,8 @@
 //     reports the stop to the coroutine awaiting it.
 //   - Awaiting an awaiter that may stop in a coroutine whose promise has no `return_stopped()` is ill-formed.
 //     An awaiter that cannot stop declares no `await_stopped()`, or a `static constexpr` one returning `false`.
-//   - The stop token is await-time environment: the awaiting promise hands its token to what it awaits.
+//   - The stop token is await-time environment: an awaiter reads it from the awaiting promise in `await_suspend`,
+//     `get_stop_token(get_env(h.promise()))`, the protocol of `std::execution` (`mp-coro/env.h`).
 //
 // This header has the pieces a library needs on top of that: a cancellation point, the stop token of the
 // enclosing coroutine, an adaptor that handles a stop around one await, a leaf that waits for a stop, and the
@@ -41,6 +42,7 @@
 
 #include <mp-coro/bits/get_awaiter.h>
 #include <mp-coro/bits/language_support.h>
+#include <mp-coro/env.h>
 #include <mp-coro/inplace_stop_token.h>
 #include <atomic>
 #include <concepts>
@@ -48,6 +50,7 @@
 #include <exception>
 #include <functional>
 #include <optional>
+#include <thread>
 #include <type_traits>
 #include <utility>
 #include <variant>
@@ -59,12 +62,6 @@ struct stop_if_requested_t {
   explicit stop_if_requested_t() = default;
 };
 inline constexpr stop_if_requested_t stop_if_requested{};
-
-/// `co_await get_stop_token` yields the stop token of the enclosing coroutine.
-struct get_stop_token_t {
-  explicit get_stop_token_t() = default;
-};
-inline constexpr get_stop_token_t get_stop_token{};
 
 namespace detail {
 
@@ -108,8 +105,19 @@ struct operation_stopped : std::exception {
 
 namespace detail {
 
-/// Promise mix-in of the library's coroutine types: the stop token they hand to what they await, and the stopped
-/// completion.
+/// The environment of the library's promises: the stop token.
+struct promise_env {
+  inplace_stop_token token;
+  template<typename Query>
+    requires is_stop_token_query<Query>
+  [[nodiscard]] constexpr inplace_stop_token query(Query) const noexcept
+  {
+    return token;
+  }
+};
+
+/// Promise mix-in of the library's coroutine types: the stop token that what they await reads from their environment,
+/// and the stopped completion.
 class stop_promise {
   inplace_stop_token token_{};
   bool stopped_ = false;
@@ -138,7 +146,9 @@ class stop_promise {
 #endif
 
 public:
-  [[nodiscard]] inplace_stop_token get_stop_token() const noexcept { return token_; }
+  /// What an awaiter reads in `await_suspend`: `get_stop_token(get_env(h.promise()))`.
+  [[nodiscard]] promise_env get_env() const noexcept { return {token_}; }
+  /// Set by whoever starts the coroutine: the awaiter of a task, from the awaiting coroutine's environment, or a root.
   void set_stop_token(inplace_stop_token token) noexcept { token_ = token; }
 
   /// Run when the body was left because an awaiter reported a stop.
@@ -148,8 +158,6 @@ public:
   template<typename A>
   decltype(auto) await_transform(A&& a)
   {
-    // await-time environment: what is awaited gets this coroutine's stop token
-    if constexpr (requires { a.set_stop_token(token_); }) a.set_stop_token(token_);
     if constexpr (requires { await_transform_hook(std::forward<A>(a), *this); }) {
       // another library's awaitables (e.g. senders), through a hook found by argument-dependent lookup
 #if !MP_CORO_LANG_AWAIT_STOPPED
@@ -187,6 +195,8 @@ public:
 #endif
   }
 
+  // `co_await get_stop_token`: a convenience of this library; `std::execution::task` spells it
+  // `co_await read_env(get_stop_token)`
   [[nodiscard]] auto await_transform(get_stop_token_t) noexcept
   {
     struct awaiter {
@@ -218,11 +228,87 @@ public:
 
 }  // namespace detail
 
-/// A promise that hands a stop token to what it awaits (`until_stopped` and senders read it).
-template<typename P>
-concept stoppable_promise = requires(P& p) {
-  { p.get_stop_token() } -> std::same_as<inplace_stop_token>;
+namespace detail {
+
+/// The stop token of the coroutine that awaits an awaiter, as an `inplace_stop_token`, read from the awaiting
+/// promise's environment in `await_suspend`. A token of another type is forwarded to a source of this type, which is
+/// then allocated; `inplace_stop_token` and a token that can never be stopped need nothing.
+class awaiting_stop_token {
+  struct bridge_base {
+    virtual ~bridge_base() = default;
+    // A forwarded stop may complete the whole chain on this thread, inside `source.request_stop()`, and destroy the
+    // awaiter that owns this bridge. The source must outlive `request_stop()`, so the bridge then frees itself only
+    // after it returned.
+    inplace_stop_source source;
+    std::atomic<std::thread::id> forwarding_thread{};
+    bool released = false;
+
+    void forward() noexcept
+    {
+      forwarding_thread.store(std::this_thread::get_id(), std::memory_order_relaxed);
+      source.request_stop();
+      forwarding_thread.store(std::thread::id{}, std::memory_order_relaxed);
+      if (released) delete this;  // released from inside `request_stop()`; nothing touches `*this` afterwards
+    }
+    void release() noexcept
+    {
+      if (forwarding_thread.load(std::memory_order_relaxed) == std::this_thread::get_id())
+        released = true;
+      else
+        delete this;  // a forwarding on another thread is waited for by the callback's destructor
+    }
+  };
+  template<typename Token>
+  struct bridge final : bridge_base {
+    struct forward_fn {
+      bridge_base* self;
+      void operator()() const noexcept { self->forward(); }
+    };
+    stop_callback_for_t<Token, forward_fn> callback;  // may run in its constructor: `source` is already constructed
+    explicit bridge(Token token) : callback(std::move(token), forward_fn{this}) {}
+  };
+
+  inplace_stop_token token_{};
+  bridge_base* bridge_ = nullptr;
+
+public:
+  awaiting_stop_token() = default;
+  // an awaiter may be moved before it is awaited, never after
+  awaiting_stop_token(awaiting_stop_token&& other) noexcept :
+      token_(other.token_), bridge_(std::exchange(other.bridge_, nullptr))
+  {
+  }
+  awaiting_stop_token& operator=(awaiting_stop_token&&) = delete;
+  ~awaiting_stop_token()
+  {
+    if (bridge_) bridge_->release();
+  }
+
+  /// Whether the awaiting coroutine has an environment; `std::noop_coroutine()`, used by a root that drives an
+  /// awaiter itself, has none worth reading.
+  template<typename P>
+  static constexpr bool has_env = requires(std::coroutine_handle<P> h) { h.promise().get_env(); };
+
+  template<typename P>
+  void bind(const P& promise)
+  {
+    using env_type = std::remove_cvref_t<decltype(get_env(promise))>;
+    auto token = env_stop_token<env_type>::get(get_env(promise));
+    using token_type = decltype(token);
+    if constexpr (std::same_as<token_type, inplace_stop_token>)
+      token_ = token;
+    else if constexpr (!unstoppable_token<token_type>) {
+      if (!token.stop_possible()) return;
+      auto* const b = new bridge<token_type>(std::move(token));
+      token_ = b->source.get_token();
+      bridge_ = b;
+    }
+  }
+
+  [[nodiscard]] inplace_stop_token get() const noexcept { return token_; }
 };
+
+}  // namespace detail
 
 /// Handles a stop around one await (what a `stopped { }` handler block would do): an empty optional when the awaited
 /// operation completed as stopped. Its awaiter declares no `await_stopped()`, so any coroutine can await it.
@@ -233,12 +319,6 @@ class [[nodiscard]] stopped_as_optional {
 public:
   explicit stopped_as_optional(A&& a) : awaitable_(std::forward<A>(a)) {}
 
-  void set_stop_token(inplace_stop_token token) noexcept
-    requires requires(A& a) { a.set_stop_token(token); }
-  {
-    awaitable_.set_stop_token(token);
-  }
-
   class awaiter {
     inner_awaiter aw_;
     using result_type = decltype(std::declval<inner_awaiter&>().await_resume());
@@ -248,7 +328,7 @@ public:
     template<typename P>
     decltype(auto) await_suspend(std::coroutine_handle<P> h)
     {
-      return aw_.await_suspend(h);
+      return aw_.await_suspend(h);  // the inner awaiter reads the environment from the same promise
     }
     // no `await_stopped()`: the stop is handled here
     stopped_optional<result_type> await_resume()
@@ -285,17 +365,20 @@ class until_stopped {
   std::atomic<int> state_{initial};
   bool stopped_ = false;
   std::coroutine_handle<> handle_;
+  detail::awaiting_stop_token token_;
   std::optional<inplace_stop_callback<callback>> cb_;
 public:
   until_stopped() = default;
   until_stopped(until_stopped&&) = delete;
 
   static constexpr bool await_ready() noexcept { return false; }
-  template<stoppable_promise P>
-  bool await_suspend(std::coroutine_handle<P> h) noexcept
+  /// Any coroutine whose promise provides an environment with a stop token can await it.
+  template<typename P>
+  bool await_suspend(std::coroutine_handle<P> h)
   {
     handle_ = h;
-    if (const inplace_stop_token t = h.promise().get_stop_token(); t.stop_possible()) cb_.emplace(t, callback{this});
+    token_.bind(h.promise());
+    if (const inplace_stop_token t = token_.get(); t.stop_possible()) cb_.emplace(t, callback{this});
     return state_.exchange(suspended, std::memory_order_acq_rel) != fired;  // false: stop already requested
   }
   [[nodiscard]] bool await_stopped() const noexcept { return stopped_; }

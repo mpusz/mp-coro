@@ -94,7 +94,8 @@ outermost call site.
   coroutine requested a stop and one of the operations may stop. The semantics of stdexec's `exec::when_any`.
 - **`spawn(a)`**: an operation that completes as stopped has nothing to report; an exception still terminates.
 - **Leaves and adaptors** (`mp-coro/stop.h`): `stop_if_requested` (a cancellation point), `until_stopped` (suspends
-  until a stop is requested, a stand-in for pending I/O), `get_stop_token`, `stopped_as_optional(a)` (handles the stop
+  until a stop is requested, a stand-in for pending I/O), `co_await get_stop_token` (a convenience of this library;
+  `std::execution::task` spells it `co_await read_env(get_stop_token)`), `stopped_as_optional(a)` (handles the stop
   of one await and can be awaited in a coroutine whose promise has no `return_stopped()`), and the concept
   `may_stop<A>`.
 
@@ -150,9 +151,13 @@ wording questions it raised.
   handlers, P1662R0's `co_using`). Because the stopped coroutine is resumed, both can run in its own body. Today
   `stopped_as_optional` covers one await at a time.
 
-The await-time environment (the stop token) needs no language rule: the awaiting promise's `await_transform`
-hands its token to every awaitable that accepts one. `set_stop_token` is this library's protocol, not a standard one:
-a foreign awaitable that does not accept a token is not cancelled.
+The await-time environment (the stop token) needs no language rule. It uses the protocol of `std::execution`: an
+awaiter reads it from the awaiting coroutine's promise in `await_suspend`, `get_stop_token(get_env(h.promise()))`.
+An awaiter written for `std::execution::task` therefore gets the stop token of a `mp_coro::task`, and a
+`mp_coro::task` gets the stop token of any coroutine whose promise provides an environment. A token of another type
+(a `std::stop_token`, or stdexec's own `inplace_stop_token`) is forwarded to an `inplace_stop_source` of the awaiter.
+An awaiter that does not read the environment, or takes a `std::coroutine_handle<>` and so cannot reach the promise,
+is not cancelled.
 
 ## What has to be implemented
 
@@ -187,13 +192,15 @@ The diff of `mp_coro` against `main`, without the emulation:
 
 - **`task.h`:** the promise derives from `detail::frame_context_promise` and `detail::stop_promise` and gets a
   variadic constructor that requires a `frame_context` among the parameters; the task's awaiter declares
-  `await_stopped()`; the task gets `set_stop_token()`; `make_task` takes a `frame_context` (a default argument with
-  the language rule).
+  `await_stopped()` and reads the awaiting coroutine's stop token from its environment; `make_task` takes a
+  `frame_context` (a default argument with the language rule).
 - **New `frame_context.h`:** `frame_context` (one `std::pmr::memory_resource*`) and the promise mix-in that finds it
   among the coroutine's parameters, allocates the frame from it, and records the resource in a pointer-sized footer
   behind the frame, so that `operator delete` needs no other state.
-- **New `stop.h`:** the promise mix-in (stop token, `return_stopped()`, `await_transform` that passes the token on),
-  the leaves and adaptors listed above, and `may_stop`.
+- **New `stop.h`:** the promise mix-in (stop token and `get_env()`, `return_stopped()`), the reading of an awaiting
+  coroutine's stop token, the leaves and adaptors listed above, and `may_stop`.
+- **New `env.h`:** `get_env`, `get_stop_token`, `never_stop_token`, `stop_callback_for_t` (C++26), until the standard
+  library ships them; then they are the standard entities.
 - **New `inplace_stop_token.h`:** `inplace_stop_source`, `inplace_stop_token`, `inplace_stop_callback` (C++26), until
   the standard library ships them.
 - **`sync_await.h`, `when_all.h`, `spawn.h`, `bits/synchronized_task.h`:** the token, the stopped results and the
@@ -252,7 +259,7 @@ Capy sources read at `cppalliance/capy` `b2c6d83` (2026-12-09).
 | Creating a task outside the launcher (`auto t = f(s);` first) | compiles; wrong allocator, silently | the argument is still required |
 | Seeing a stop | the awaited I/O completes with `error::canceled`; the body checks `ec` and returns, at every level | `co_await stop_if_requested` or a stoppable leaf; the chain unwinds by itself |
 | Handling a stop | `if (ec == cond::canceled) ...` | `co_await stopped_as_optional(...)` (later a `stopped { }` block) |
-| Awaiting a foreign awaitable | must satisfy `ContextAwaitable` (two-argument `await_suspend`), else a compile error | any awaitable; it gets the stop token if it accepts one (`set_stop_token`, this library's protocol), else it is not cancelled |
+| Awaiting a foreign awaitable | must satisfy `ContextAwaitable` (two-argument `await_suspend`), else a compile error | any awaitable; it gets the stop token if it reads it as `std::execution` does (`get_stop_token(get_env(h.promise()))`), else it is not cancelled |
 
 ### What happens underneath
 

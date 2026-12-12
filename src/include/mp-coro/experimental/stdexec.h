@@ -28,6 +28,9 @@
 //     is recorded in the awaiter and reported by its `await_stopped()`, so the coroutine completes as stopped like
 //     from any other stop. This is not `std::execution::as_awaitable`, which needs a promise with
 //     `unhandled_stopped()` and never resumes the coroutine. The task's environment answers `get_stop_token`.
+//   - stdexec's own `get_stop_token` query, when it is not the standard one: the environment of the library's promises
+//     answers it, and the library's awaiters read the stop token of a coroutine whose environment answers only it
+//     (`exec::task`'s), so that each library's coroutines and awaiters work with the other's.
 //   - A task as a sender (`as_sender`): it completes with the value, `set_error(std::exception_ptr)` or
 //     `set_stopped()`; a stop requested by the receiver's environment reaches the task through its stop token.
 
@@ -131,6 +134,7 @@ class [[nodiscard]] sender_awaiter {
   };
 
   std::coroutine_handle<> handle_;
+  mp_coro::detail::awaiting_stop_token parent_;
   inplace_stop_token token_{};
   bool stopped_ = false;
   std::variant<std::monostate, std::conditional_t<std::is_void_v<value_type>, std::monostate, value_type>,
@@ -143,11 +147,12 @@ public:
   sender_awaiter(sender_awaiter&&) = delete;
 
   static constexpr bool await_ready() noexcept { return false; }
-  template<stoppable_promise P>
-  void await_suspend(std::coroutine_handle<P> h) noexcept
+  template<typename P>
+  void await_suspend(std::coroutine_handle<P> h)
   {
     handle_ = h;
-    token_ = h.promise().get_stop_token();
+    parent_.bind(h.promise());
+    token_ = parent_.get();
     stdexec::start(op_);  // may resume the coroutine before returning: nothing touches `*this` afterwards
   }
   [[nodiscard]] bool await_stopped() const noexcept { return stopped_; }
@@ -321,9 +326,23 @@ template<typename T>
 
 namespace mp_coro::detail {
 
+/// stdexec's query for the stop token, when it is not the one of `mp-coro/env.h`: the environment of the library's
+/// promises answers it.
+template<typename Query>
+  requires(std::same_as<Query, stdexec::get_stop_token_t> && !std::same_as<Query, get_stop_token_t>)
+inline constexpr bool is_stop_token_query<Query> = true;
+
+/// The stop token of an environment that answers only stdexec's query (`exec::task`'s).
+template<typename Env>
+  requires(!requires(const Env& env) { env.query(get_stop_token); } &&
+           requires(const Env& env) { env.query(stdexec::get_stop_token); })
+struct env_stop_token<Env> {
+  [[nodiscard]] static constexpr auto get(const Env& env) noexcept { return stdexec::get_stop_token(env); }
+};
+
 /// Found by argument-dependent lookup from `stop_promise::await_transform`: a sender awaited in any of the library's
 /// coroutine types.
-template<experimental::explicit_sender S, stoppable_promise P>
+template<experimental::explicit_sender S, typename P>
 [[nodiscard]] experimental::sender_awaiter<S> await_transform_hook(S&& s, P&)
 {
   return experimental::sender_awaiter<S>(std::forward<S>(s));
