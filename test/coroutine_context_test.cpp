@@ -205,6 +205,71 @@ void a_stop_can_be_handled_around_one_await()
   CHECK((events == std::vector<std::string>{"~leaf", "~middle", "handler: stopped", "~handler"}));
 }
 
+// WORKAROUND(GCC 16): with a `co_await` among the initializers of a braced initialization, GCC evaluates the later
+// initializers before the await completes (the left-to-right order of [dcl.init.list] is lost), and here frees a
+// frame twice. Reproduced without mp_coro (an `await_resume` that throws).
+#if !defined(__GNUC__) || defined(__clang__)
+#define MP_CORO_TEST_BRACED_INIT_AWAIT 1
+#endif
+
+#if MP_CORO_TEST_BRACED_INIT_AWAIT
+
+// A stop in the middle of a full-expression: the temporaries already made, and the subobjects of an aggregate already
+// initialized, are destroyed once, as for an exception, and nothing after the await is evaluated. Braced
+// initialization fixes the order of evaluation (left to right), which a function call would leave unspecified.
+struct pair_of_traces {
+  trace first;
+  int value;
+  trace second;
+};
+
+struct uses_temporaries {
+  int value;
+  uses_temporaries(const trace&, int v, const trace&) : value(v) {}
+};
+
+task<int> one_unless_stopped(CALLER_CONTEXT)
+{
+  co_await mp_coro::stop_if_requested;
+  co_return 1;
+}
+
+task<int> stops_between_temporaries(CALLER_CONTEXT)
+{
+  co_return uses_temporaries{trace("temporary 1"), co_await one_unless_stopped WITH_CONTEXT(), trace("temporary 2")}
+    .value;
+}
+
+task<int> stops_inside_an_aggregate(CALLER_CONTEXT)
+{
+  const pair_of_traces p{trace("subobject 1"), co_await one_unless_stopped WITH_CONTEXT(), trace("subobject 2")};
+  co_return p.value;
+}
+
+task<int> stops_inside_a_nested_expression(CALLER_CONTEXT)
+{
+  co_return uses_temporaries{trace("outer"), (trace("inner"), co_await one_unless_stopped WITH_CONTEXT()),
+                             trace("never")}
+    .value;
+}
+
+void a_stop_inside_a_full_expression_destroys_what_it_made()
+{
+  inplace_stop_source src;
+  src.request_stop();
+  events.clear();
+  CHECK(!mp_coro::sync_await(stops_between_temporaries(frame_context{}), src.get_token()));
+  CHECK((events == std::vector<std::string>{"~temporary 1"}));
+  events.clear();
+  CHECK(!mp_coro::sync_await(stops_inside_an_aggregate(frame_context{}), src.get_token()));
+  CHECK((events == std::vector<std::string>{"~subobject 1"}));
+  events.clear();
+  CHECK(!mp_coro::sync_await(stops_inside_a_nested_expression(frame_context{}), src.get_token()));
+  CHECK((events == std::vector<std::string>{"~inner", "~outer"}));
+}
+
+#endif  // MP_CORO_TEST_BRACED_INIT_AWAIT
+
 // an immovable leaf that is its own awaiter, as an I/O leaf that registers a stop callback usually is
 task<int> handles_the_stop_of_an_immovable_leaf(CALLER_CONTEXT)
 {
@@ -655,6 +720,9 @@ int main()
   stop_unwinds_every_level_innermost_first_before_the_root_returns();
   a_stop_can_be_handled_around_one_await();
   an_immovable_awaiter_can_be_handled_around_one_await();
+#if MP_CORO_TEST_BRACED_INIT_AWAIT
+  a_stop_inside_a_full_expression_destroys_what_it_made();
+#endif
   exceptions_still_travel_as_exceptions();
   a_stop_from_another_thread_resumes_and_unwinds_there();
   a_stop_requested_before_the_leaf_suspends();

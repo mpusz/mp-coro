@@ -168,10 +168,14 @@ wording questions it raised.
 - **[expr.await]**: an awaiter may declare `bool await_stopped()`. On every path that would call `await_resume()`
   (`await_ready()` returned `true`, `await_suspend()` returned `false`, or the coroutine was resumed), the generated
   code first asks `await_stopped()`. When it returns `true`, the coroutine calls the promise's `return_stopped()`
-  instead of `return_value()` or `return_void()`, at the point where those would be called, before it leaves any
-  scope. Then it leaves every live scope, running the destructors as `co_return` does, and goes on to `final_suspend`. A
-  stop is thus `{ p.return_stopped(); goto final-suspend; }` at the suspend point. That is the form
-  [stmt.return.coroutine] specifies for a coroutine return statement. No handler is entered by the stop itself. An
+  instead of `return_value()` or `return_void()`, at the point where those would be called, before it leaves any scope.
+  Then it leaves every live scope, running the destructors as `co_return` does, and goes on to `final_suspend`. A stop
+  is thus `{ p.return_stopped(); goto final-suspend; }` at the suspend point. That is the form [stmt.return.coroutine]
+  specifies for a coroutine return statement. A suspend point can be in the middle of a full-expression,
+  `f(std::string("a"), co_await s)` or `T x{a, co_await s, b}`, where a `goto` alone says nothing of the temporaries
+  already made or the subobjects already initialized. The wording destroys those as [except.ctor] does for an exception,
+  but without matching any handler of the body, before it leaves the enclosing scopes. The prototype does this, in both
+  modes (`a_stop_inside_a_full_expression_destroys_what_it_made`). An
   exception thrown by a destructor on the way out is handled as for `co_return` in the prototype. Wording question 12
   asks whether it should call `std::terminate` instead.
 - An awaiter that cannot stop declares no `await_stopped()`, or a `static constexpr` one that returns `false`. Then
