@@ -38,9 +38,10 @@ namespace mp_coro {
 
 namespace detail {
 
-// The semantics of `exec::when_any` (stdexec): the first operation to complete, with a value, an exception or as
-// stopped, decides the result, and the others are asked to stop. The group completes when all of them did, as
-// stopped if the awaiting coroutine requested a stop.
+// The first operation to complete, with a value, an exception or as stopped, decides the result, and the others are
+// asked to stop. The group completes when all of them did, as stopped if the awaiting coroutine requested a stop and
+// one of the operations may stop. `exec::when_any` (stdexec) differs in one respect: it completes as stopped on any
+// stop request from the awaiting side, even when no operation can stop.
 class when_any_sync : public when_all_sync {
   std::atomic<const void*> winner_{nullptr};
 public:
