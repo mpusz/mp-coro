@@ -328,8 +328,14 @@ public:
 /// operation completed as stopped. Its awaiter declares no `await_stopped()`, so any coroutine can await it.
 template<may_stop A>
 class [[nodiscard]] stopped_as_optional {
-  using inner_awaiter = detail::awaiter_type_t<A>;
-  A awaitable_;  // a reference for an lvalue awaitable, a value for an rvalue one
+  // a reference when the awaitable is its own awaiter (it may be immovable): `awaitable_` outlives the awaiter, both
+  // live until the end of the full-expression of the `co_await`
+  using inner_awaiter = decltype(detail::get_awaiter(std::declval<A>()));
+  // A reference for an lvalue awaitable, a value for an rvalue one. An immovable rvalue (a leaf that registers a stop
+  // callback) is held by reference: it is a temporary of the same full-expression, `co_await
+  // stopped_as_optional(leaf{})`.
+  using stored = std::conditional_t<std::is_move_constructible_v<std::remove_cvref_t<A>>, A, A&&>;
+  stored awaitable_;
 public:
   explicit stopped_as_optional(A&& a) : awaitable_(std::forward<A>(a)) {}
 
@@ -337,7 +343,7 @@ public:
     inner_awaiter aw_;
     using result_type = decltype(std::declval<inner_awaiter&>().await_resume());
   public:
-    explicit awaiter(inner_awaiter aw) : aw_(std::move(aw)) {}
+    explicit awaiter(inner_awaiter&& aw) : aw_(std::forward<inner_awaiter>(aw)) {}
     bool await_ready() { return aw_.await_ready(); }
     template<typename P>
     decltype(auto) await_suspend(std::coroutine_handle<P> h)

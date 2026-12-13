@@ -205,6 +205,20 @@ void a_stop_can_be_handled_around_one_await()
   CHECK((events == std::vector<std::string>{"~leaf", "~middle", "handler: stopped", "~handler"}));
 }
 
+// an immovable leaf that is its own awaiter, as an I/O leaf that registers a stop callback usually is
+task<int> handles_the_stop_of_an_immovable_leaf(CALLER_CONTEXT)
+{
+  const auto r = co_await mp_coro::stopped_as_optional(mp_coro::until_stopped{});
+  co_return r ? 1 : -1;
+}
+
+void an_immovable_awaiter_can_be_handled_around_one_await()
+{
+  inplace_stop_source src;
+  src.request_stop();
+  CHECK(mp_coro::sync_await(handles_the_stop_of_an_immovable_leaf(frame_context{}), src.get_token()) == -1);
+}
+
 task<int> throws(CALLER_CONTEXT)
 {
   trace t("thrower");
@@ -640,6 +654,7 @@ int main()
   sync_await_returns_an_optional_for_what_may_stop();
   stop_unwinds_every_level_innermost_first_before_the_root_returns();
   a_stop_can_be_handled_around_one_await();
+  an_immovable_awaiter_can_be_handled_around_one_await();
   exceptions_still_travel_as_exceptions();
   a_stop_from_another_thread_resumes_and_unwinds_there();
   a_stop_requested_before_the_leaf_suspends();
