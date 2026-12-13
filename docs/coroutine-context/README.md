@@ -1,15 +1,18 @@
 # Coroutine context and the stopped completion
 
-Status: experiment on branch `feature/coroutine-context`, December 2026. Nothing is submitted yet. The goal is to have
-the design, an implementation in a compiler, and real code to discuss.
+Every coroutine framework has to decide two things that C++20 left open: where a coroutine's frame gets its memory,
+and how a coroutine completes when its work is cancelled. Today each library decides them its own way. This design
+proposes two language rules that answer both for a coroutine type that adopts them:
 
-The papers ask the standard for two language rules, the change to `std::execution::as_awaitable`, and the library names
-a coroutine framework needs (`frame_context`, and `frame_context_promise` as a candidate for a separate, library-only
-proposal).
+- **Rule 1, the caller's context.** A coroutine can take its caller's context, such as a memory resource, in a default
+  argument. A call from another coroutine does not have to pass it. Only the root of the chain, such as `main`, does.
+- **Rule 2, the stopped completion.** A coroutine can complete as stopped, beside returning a value and throwing. It
+  then leaves its scopes as `co_return` does, and the coroutine that awaits it does the same, up to the first adaptor
+  that handles the stop.
+
+A Clang prototype implements both rules. Every example below has a link to Compiler Explorer.
 
 ## The problem
-
-C++20 coroutines left two things to libraries, and every library now solves them differently:
 
 1. **Which allocator a coroutine frame comes from.** `promise_type::operator new` runs inside the call `f(args)`, before
    anyone awaits the result, so the callee cannot learn its caller's allocator. Today's channels are an
@@ -164,6 +167,12 @@ The full rule: [Rule 2](proposal.md#rule-2-await_stopped-and-return_stopped).
 
 ## Where to read on
 
+The examples above use `mp_coro`, a coroutine library written the way the rules allow: `mp_coro::task<T>` and
+its algorithms (`sync_await`, `when_all`, `spawn`). They need the Clang prototype. Without it, the same library builds
+on any C++23 compiler through an emulation, described in
+[mp-coro.md](mp-coro.md#without-compiler-support-the-emulation), with its cost in
+[measurements.md](measurements.md#the-emulations-cost).
+
 - [proposal.md](proposal.md): the language rules, the library support, open questions, and the rules against C++26.
 - [execution.md](execution.md): the changes to `std::execution`, and adopting the proposal in `std::execution::task`.
 - [mp-coro.md](mp-coro.md): the library on top: the task, its algorithms, the bridge to stdexec, its tools against the
@@ -176,7 +185,7 @@ The full rule: [Rule 2](proposal.md#rule-2-await_stopped-and-return_stopped).
 
 Each file names its label in its first paragraph, under these labels:
 
-- **Proposed**: what the papers ask the standard to add or change. The language rules, the change to
+- **Proposed**: what this design asks the standard to add or change. The language rules, the change to
   `std::execution::as_awaitable`, and the library names a coroutine framework needs (`frame_context`, and
   `frame_context_promise` as a candidate for a separate, library-only proposal).
 - **Against C++26**: what that does to the current standard: what is gained, what is lost, and which behavior differs.
@@ -184,12 +193,11 @@ Each file names its label in its first paragraph, under these labels:
   stdexec, the emulation). None of it is proposed. Another library may decide differently.
 - **Prototype**: the Clang prototype, the build and the measurements.
 
-The branch shows the target interfaces: `mp_coro::task<T>` and the library's existing algorithms (`sync_await`,
-`when_all`, `spawn`) written as the language rules would let them be written. A Clang prototype implements the rules,
-and the examples that use the rules need the prototype. Without the prototype, the same library builds on any C++23
-compiler through an emulation. The emulation is kept apart and described in
-[mp-coro.md](mp-coro.md#without-compiler-support-the-emulation), with its cost in
-[measurements.md](measurements.md#the-emulations-cost).
+### Status
+
+An experiment on branch `feature/coroutine-context`, December 2026. It is to become two WG21 papers, one for each rule.
+`frame_context_promise` may become a third, library-only one. Nothing is submitted yet. The goal is to have the
+design, an implementation in a compiler, and real code to discuss.
 
 ### Terms
 
