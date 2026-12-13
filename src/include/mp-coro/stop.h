@@ -79,12 +79,41 @@ concept declares_await_stopped = requires(Aw& a) {
 template<typename Aw>
 concept never_stops = requires { typename std::bool_constant<Aw::await_stopped()>; } && !Aw::await_stopped();
 
+// What `co_await a` awaits in a coroutine with the promise `P`: the result of `p.await_transform(a)` if the promise has
+// one that accepts `a`, otherwise `a` itself ([expr.await]). `void`: no promise, `a` is awaited as it is.
+template<typename A, typename P>
+struct awaited {
+  using type = A;
+};
+template<typename A, typename P>
+  requires(!std::is_void_v<P>) && requires(P& p) { p.await_transform(std::declval<A>()); }
+struct awaited<A, P> {
+  using type = decltype(std::declval<P&>().await_transform(std::declval<A>()));
+};
+
+// WORKAROUND(no compiler support): the emulation's `await_transform` wraps an awaiter that may stop in one that checks
+// it, which no longer declares `await_stopped()`; this looks through it
+template<typename Aw>
+struct unchecked {
+  using type = Aw;
+};
+template<typename Aw>
+  requires requires { typename Aw::checked_awaiter; }
+struct unchecked<Aw> {
+  using type = Aw::checked_awaiter;
+};
+
+template<typename A, typename P>
+using awaiter_in_t = unchecked<awaiter_type_t<typename awaited<A, P>::type>>::type;
+
 }  // namespace detail
 
-/// An awaitable whose awaiter may report a stop: awaiting it needs `return_stopped()` in the awaiting promise.
-template<typename A>
-concept may_stop =
-  detail::declares_await_stopped<detail::awaiter_type_t<A>> && !detail::never_stops<detail::awaiter_type_t<A>>;
+/// An awaitable whose awaiter may report a stop when awaited in a coroutine with the promise `Promise` (after its
+/// `await_transform`; `void`: awaited as it is). Awaiting it needs `return_stopped()` in that promise. This is the
+/// property the compiler computes for the rule that a promise without `return_stopped()` cannot await it.
+template<typename A, typename Promise = void>
+concept may_stop = detail::declares_await_stopped<detail::awaiter_in_t<A, Promise>> &&
+                   !detail::never_stops<detail::awaiter_in_t<A, Promise>>;
 
 /// The result of an operation that may complete as stopped: empty when it stopped.
 template<typename T>
@@ -138,6 +167,7 @@ class stop_promise {
   // WORKAROUND(no compiler support): the check the compiler generates after every resumption
   template<typename Aw>
   struct checked {
+    using checked_awaiter = std::remove_cvref_t<Aw>;  // for `may_stop<A, Promise>`
     Aw aw;  // a reference when the awaitable is its own awaiter: it lives until the end of the full-expression
     stop_promise* p;
     bool await_ready() { return aw.await_ready(); }

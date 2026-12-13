@@ -376,13 +376,19 @@ though, so the proposal needs a vocabulary type, and a few small tools that ever
   creates the coroutine. Without such an adapter in the standard, every framework writes its own
   (`mp_coro`'s is `allocator_resource<Alloc>` with `frame_resource<Alloc>` in `experimental/stdexec.h`, still in
   `detail`).
-- **Whether an awaitable may stop, proposed** (name open; `mp_coro::may_stop<A>`). True when the awaiter declares an
-  `await_stopped()` that is not a `static constexpr` `false`: the property the compiler computes for the rule that a
-  promise without `return_stopped()` cannot await it. Generic code needs the same answer, for example to return an
-  `optional` only when an operation may stop. `std::execution::sends_stopped<Sndr, Env>` cannot give it, because an
+- **Whether an awaitable may stop, proposed** (name open; `mp_coro::may_stop<A, Promise = void>`). True when the awaiter
+  declares an `await_stopped()` that is not a `static constexpr` `false`: the property the compiler computes for the
+  rule that a promise without `return_stopped()` cannot await it. The compiler computes it for `co_await a` in a
+  coroutine with a given promise, after the promise's `await_transform` and the lookup of `operator co_await`
+  ([expr.await]). So the trait takes the promise as well. A sender, for example, is awaitable only through
+  `await_transform`: in `mp_coro::task` it may stop when it may complete with `set_stopped()`, and without a promise it
+  is not an awaitable at all. With `Promise = void` the awaitable is awaited as it is. Generic code needs the same
+  answer, for example to return an `optional` only when an operation may stop. The library computes it from the types
+  and prefers a member `operator co_await` to a non-member one. A standard trait would get the answer from the compiler,
+  with the overload resolution of [expr.await]. `std::execution::sends_stopped<Sndr, Env>` cannot give it, because an
   awaitable that is not otherwise a sender is a sender through `connect-awaitable` ([exec.connect]). Its completion
-  signatures always contain `set_stopped_t()` ([exec.getcomplsigs]), since any awaiter may call `unhandled_stopped()`
-  at run time. For such an awaitable `sends_stopped` is therefore always `true`.
+  signatures always contain `set_stopped_t()` ([exec.getcomplsigs]), since any awaiter may call `unhandled_stopped()` at
+  run time. For such an awaitable `sends_stopped` is therefore always `true`.
 - **A cancellation point, proposed** (name open). A sender that completes with `set_stopped()` if a stop has been
   requested through the receiver's environment, and with `set_value()` otherwise. In `mp_coro` it is the awaitable
   `stop_if_requested` and the sender `experimental::stop_point`. As a sender it serves pipelines and coroutines alike.
@@ -632,11 +638,11 @@ go to [Measurements](#measurements). Until then nothing here claims a speedup.
 Scope: mixed, said for each tool. This section says which of `mp_coro`'s tools are proposed, which the standard already
 has, and what a user gets by taking the standard one instead: the same behavior or not, and what the adaptation costs.
 
-**Proposed**, see
-[What the standard library would offer to frameworks](#what-the-standard-library-would-offer-to-frameworks):
-`frame_context`; `frame_context_promise` (a candidate for a separate, library-only proposal); a context from an
-allocator (`detail::frame_resource<Alloc>`); whether an awaitable may stop (`may_stop<A>`); a cancellation point
-(`stop_if_requested`, and `experimental::stop_point` as a sender).
+**Proposed**, see [What the standard library would offer to
+frameworks](#what-the-standard-library-would-offer-to-frameworks): `frame_context`; `frame_context_promise` (a candidate
+for a separate, library-only proposal); a context from an allocator (`detail::frame_resource<Alloc>`); whether an
+awaitable may stop (`may_stop<A, Promise>`); a cancellation point (`stop_if_requested`, and `experimental::stop_point`
+as a sender).
 
 **Already in the standard: not proposed.** Each standard counterpart works on senders, so an `mp_coro::task` is
 adapted with `as_sender` first.

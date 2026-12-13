@@ -629,6 +629,15 @@ stdexec::task<int> std_passes_a_stop_point(int* reached)
 }
 
 static_assert(mp_coro::may_stop<mp_coro::experimental::sender_awaiter<mp_coro::experimental::stop_point_t>>);
+// A sender is awaitable only through a promise's `await_transform`: in the library's task it may stop only when it
+// may complete with `set_stopped()`. `stdexec::task` reports a stop through `unhandled_stopped()`, as C++26 does, so
+// nothing it awaits may stop in the sense of the proposed rule.
+using task_promise = task<int>::promise_type;
+static_assert(!mp_coro::may_stop<decltype(stdexec::just(1))>);
+static_assert(!mp_coro::may_stop<decltype(stdexec::just(1)), task_promise>);
+static_assert(mp_coro::may_stop<decltype(stdexec::just_stopped()), task_promise>);
+static_assert(mp_coro::may_stop<mp_coro::experimental::stop_point_t, task_promise>);
+static_assert(!mp_coro::may_stop<decltype(stdexec::just_stopped()), stdexec::task<int>::promise_type>);
 
 void stop_point_stops_only_after_a_request()
 {

@@ -379,6 +379,16 @@ static_assert(!mp_coro::may_stop<decltype(mp_coro::when_all(never_stops{}, never
 static_assert(mp_coro::may_stop<decltype(mp_coro::when_all(std::declval<std::vector<task<void>>&>()))>);
 static_assert(mp_coro::may_stop<decltype(mp_coro::when_all(std::declval<std::vector<task<int>>>()))>);
 static_assert(mp_coro::may_stop<decltype(mp_coro::when_all(std::declval<std::vector<task<int>>&>()))>);
+// the same answers in a coroutine with a promise, after its `await_transform` (in the emulation it wraps an awaiter
+// that may stop)
+using task_promise = task<int>::promise_type;
+static_assert(mp_coro::may_stop<stopped_now, task_promise>);
+static_assert(!mp_coro::may_stop<never_stops, task_promise>);
+static_assert(!mp_coro::may_stop<std::suspend_always, task_promise>);
+static_assert(mp_coro::may_stop<task<int>, task_promise>);
+// `stop_if_requested` has an `await_transform` of its own in the library's promises: it is awaitable only there
+static_assert(mp_coro::may_stop<mp_coro::stop_if_requested_t, task_promise>);
+static_assert(!mp_coro::may_stop<mp_coro::stop_if_requested_t>);
 
 task<int> stops_by_itself(CALLER_CONTEXT)
 {
