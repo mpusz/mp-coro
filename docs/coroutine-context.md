@@ -156,6 +156,14 @@ wording questions it raised.
   parameter with this default: called from a coroutine it gets that coroutine's context, called from elsewhere it
   needs an explicit argument. Default arguments do not survive a function pointer, `std::invoke`, `std::function` or
   `std::bind`. There the context is passed explicitly anyway.
+- Only a **potentially evaluated** use is checked. In an unevaluated operand (`decltype(leaf(1))`, `sizeof`,
+  `noexcept`, a `requires`-expression) nothing is evaluated, so no coroutine is needed. Generic code asks for the type
+  of a call or whether it is valid outside any coroutine (a concept is never defined inside one), and the check would
+  otherwise reject every such question. The answer is about the call, not about the place: `requires { leaf(1); }` is
+  satisfied even where an evaluated `leaf(1)` would be ill-formed.
+- In a **default member initializer** the use is checked where the initializer is used, as
+  `std::source_location::current()` there reports that place. Aggregate initialization in a coroutine body takes that
+  coroutine's context. A constructor is not a coroutine, so a constructor that uses the initializer is ill-formed.
 - **[dcl.fct.def.coroutine]**: the optional promise member `context()`.
 - Nothing else changes. The parameter reaches `operator new` and the promise constructor through today's parameter
   preview. It is an ordinary parameter, so the language change alters no ABI. A function that adopts the parameter

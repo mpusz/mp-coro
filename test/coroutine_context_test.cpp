@@ -119,6 +119,29 @@ private:
   co_return ctx.resource != nullptr ? 1 : 100;
 }
 
+#if MP_CORO_LANG_COROUTINE_CONTEXT
+// Only a potentially evaluated use needs an enclosing coroutine: generic code may ask about a call anywhere.
+static_assert(std::is_same_v<decltype(leaf()), task<int>>);
+static_assert(requires { leaf(); });
+
+// A default member initializer is checked where it is used: aggregate initialization in a coroutine takes its context.
+struct remembers_the_context {
+  frame_context ctx = mp_coro::current_coroutine_context();
+};
+
+task<bool> an_aggregate_remembers(CALLER_CONTEXT)
+{
+  const remembers_the_context r{};
+  co_return r.ctx.resource == ctx.resource;
+}
+
+void a_default_member_initializer_takes_the_context_of_the_coroutine()
+{
+  counting_resource mr;
+  CHECK(mp_coro::sync_await(an_aggregate_remembers(frame_context{&mr})));
+}
+#endif
+
 [[gnu::noinline]] task<int> middle(CALLER_CONTEXT)
 {
   trace t("middle");
@@ -718,6 +741,9 @@ int main()
   a_coroutine_lambda_gets_the_context();
   sync_await_returns_an_optional_for_what_may_stop();
   stop_unwinds_every_level_innermost_first_before_the_root_returns();
+#if MP_CORO_LANG_COROUTINE_CONTEXT
+  a_default_member_initializer_takes_the_context_of_the_coroutine();
+#endif
   a_stop_can_be_handled_around_one_await();
   an_immovable_awaiter_can_be_handled_around_one_await();
 #if MP_CORO_TEST_BRACED_INIT_AWAIT
