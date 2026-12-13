@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Builds the benchmarks of docs/coroutine-context.md with the Clang prototype and packs them, with run_all.sh, into
+# Builds the benchmarks of docs/coroutine-context/ with the Clang prototype and packs them, with run_all.sh, into
 # a tarball that runs on another Linux machine without a compiler (libstdc++ and libgcc are linked statically; the
 # target needs a glibc at least as new as the one reported in MANIFEST.txt).
 #

@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# From nothing to the benchmark results of docs/coroutine-context.md on a fresh Linux machine: clones and builds the
+# From nothing to the benchmark results of docs/coroutine-context/ on a fresh Linux machine: clones and builds the
 # Clang prototype (mpusz/llvm-project, branch feature/coroutine-context), clones mp-coro (same branch), builds the
 # benchmarks with the prototype (bench/package.sh), and runs them (bench/run_all.sh).
 #

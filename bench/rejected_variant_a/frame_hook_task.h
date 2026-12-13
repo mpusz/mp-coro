@@ -26,11 +26,11 @@
 //
 // Variant A ("frame hook"): the stopped completion is signalled to the promise of the coroutine that sees the stop
 // (`unhandled_stopped()`), and no coroutine is resumed; the frames are destroyed later by their owners, as in
-// `std::execution::task`. It was rejected for functional reasons (docs/coroutine-context.md): a coroutine cannot
+// `std::execution::task`. It was rejected for functional reasons (docs/coroutine-context/): a coroutine cannot
 // react to the stop in its own body. The target design (variant B, `await_stopped()` on the awaiter) is
 // `mp_coro::task` itself.
 //
-// A lazy task with both customization points of docs/coroutine-context.md:
+// A lazy task with both customization points of docs/coroutine-context/alternatives.md:
 //   - creation time: the frame allocator, through `AllocPolicy` (frame_context.h)
 //   - await time:    stop token and the "stopped" completion (stop.h)
 // One template parameter for users (`task<T>`); the policy parameter exists only to compare the mechanisms.

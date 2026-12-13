@@ -21,7 +21,7 @@
 // SOFTWARE.
 
 
-// The library's tools against their standard counterparts used through interoperation, for docs/coroutine-context.md
+// The library's tools against their standard counterparts used through interoperation, for docs/coroutine-context/
 // ("The library's tools against `std::execution`"). test/stdexec_interop_test.cpp checks that each pair behaves the
 // same; this measures what the standard path costs. Reported: ns per operation, the `mp_coro` tool and its standard
 // counterpart over `as_sender`. The groups (`when_all`, `when_any`) are in bench/group_bench.cpp.

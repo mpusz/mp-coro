@@ -426,7 +426,7 @@ void a_stop_of_the_pipeline_reaches_a_sender_awaited_in_a_task()
   }
 }
 
-// ---- the library's tools against the standard counterparts (docs/coroutine-context.md, "The library's tools
+// ---- the library's tools against the standard counterparts (docs/coroutine-context/mp-coro.md, "The library's tools
 // against `std::execution`"): the same behavior, or the known difference
 
 task<int> compares_the_stop_tokens(mp_coro::inplace_stop_source* src, CALLER_CONTEXT)

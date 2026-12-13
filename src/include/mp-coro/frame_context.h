@@ -22,7 +22,7 @@
 
 #pragma once
 
-// EXPERIMENT: the creation-time context of a coroutine frame (docs/coroutine-context.md).
+// EXPERIMENT: the creation-time context of a coroutine frame (docs/coroutine-context/proposal.md).
 //
 // A coroutine that declares a `frame_context` parameter allocates its frame from it and hands it to the coroutines it
 // creates. With the proposed language rule the caller does not name it (`mp_coro::current_coroutine_context()` below

@@ -20,7 +20,7 @@
 // OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 // SOFTWARE.
 
-// Micro-benchmarks for docs/coroutine-context.md.
+// Micro-benchmarks for docs/coroutine-context/measurements.md.
 //
 // "mp_coro::task" is the target: the caller context and the stopped completion of the proposal. Built twice when the
 // compiler implements the language rules: as is ("language"), and with the library's emulation forced (the

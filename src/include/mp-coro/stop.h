@@ -23,7 +23,7 @@
 #pragma once
 
 // EXPERIMENT: "stopped" as a third way for a coroutine to complete, signaled by the awaiter
-// (docs/coroutine-context.md).
+// (docs/coroutine-context/proposal.md).
 //
 // With the proposed language rule (MP_CORO_LANG_AWAIT_STOPPED):
 //

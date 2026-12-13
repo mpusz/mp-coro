@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Runs every benchmark of docs/coroutine-context.md, from the tarball made by bench/package.sh, and packs the raw
+# Runs every benchmark of docs/coroutine-context/, from the tarball made by bench/package.sh, and packs the raw
 # outputs with a description of the machine. Each benchmark already reports the best of several timed loops; the
 # script runs every executable REPEAT times, interleaved, so that a slow period shows as one outlier run.
 #

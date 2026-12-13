@@ -26,7 +26,7 @@
 //
 // Await-time context and cancellation as a third way for a coroutine to complete.
 //
-// Proposed language rules (emulated here in the library; see docs/coroutine-context.md):
+// Proposed language rules (emulated here in the library; see docs/coroutine-context/alternatives.md):
 //
 //   1. Await-time context. When a coroutine awaits a child, the child's promise learns the awaiting promise
 //      (its stop token, and anything else bound at the await). Today this needs the awaiter to be templated on

@@ -51,4 +51,7 @@ if(${projectPrefix}COROUTINE_LANGUAGE_RULES)
     if(TARGET STDEXEC::stdexec)
         add_example(stdexec_interop mp-coro::mp-coro STDEXEC::stdexec Threads::Threads)
     endif()
+
+    # the examples that docs/coroutine-context/ links to on Compiler Explorer
+    add_subdirectory(compiler-explorer)
 endif()

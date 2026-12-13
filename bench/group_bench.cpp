@@ -21,7 +21,7 @@
 // SOFTWARE.
 
 // The library's `when_all` and `when_any` against std::execution's used through interoperation
-// (`stdexec::when_all` / `exec::when_any` over `as_sender`), for docs/coroutine-context.md. Every group runs inside
+// (`stdexec::when_all` / `exec::when_any` over `as_sender`), for docs/coroutine-context/. Every group runs inside
 // an `mp_coro::task`, so the columns differ only in the group. Reported: ns per group of `n` operations.
 //   - when_all: `n` operations completing with a value
 //   - when_any: `n - 1` operations suspended until a stop is requested, then one completing with a value: the

@@ -22,7 +22,7 @@
 
 #pragma once
 
-// EXPERIMENT: which of the two proposed coroutine language rules the compiler implements (docs/coroutine-context.md).
+// EXPERIMENT: which of the two proposed coroutine language rules the compiler implements (docs/coroutine-context/).
 //
 //   MP_CORO_LANG_COROUTINE_CONTEXT  `std::current_coroutine_context()`: in a default argument, the calling
 //                                   coroutine's `promise.context()`. Prototype spelling:

@@ -44,7 +44,7 @@ enable_ccache(BASE_DIR ${PROJECT_SOURCE_DIR})
 include(warnings)
 set_warnings()
 
-# does the compiler implement the proposed coroutine rules (the Clang prototype, docs/coroutine-context.md)?
+# does the compiler implement the proposed coroutine rules (the Clang prototype, docs/coroutine-context/proposal.md)?
 include(CheckCXXSourceCompiles)
 check_cxx_source_compiles(
     "#if !__has_builtin(__builtin_current_coroutine_context)\n#error\n#endif\nint main() {}"
@@ -54,6 +54,9 @@ check_cxx_source_compiles(
 # add project code
 add_subdirectory(src)
 
+# the examples are tests too
+enable_testing()
+
 # add usage example
 add_subdirectory(example)
 
@@ -61,5 +64,4 @@ add_subdirectory(example)
 add_subdirectory(bench)
 
 # add unit tests
-enable_testing()
 add_subdirectory(test)

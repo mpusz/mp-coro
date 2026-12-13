@@ -20,7 +20,7 @@
 // OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 // SOFTWARE.
 
-// Cancellation compared with the mechanisms in use today, for docs/coroutine-context.md.
+// Cancellation compared with the mechanisms in use today, for docs/coroutine-context/measurements.md.
 //
 // A chain of `depth` nested `co_await f(d - 1)` calls (`depth + 1` coroutines, every one `noinline`) whose leaf
 // observes a cancellation and reports it up:
