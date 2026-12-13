@@ -163,7 +163,8 @@ wording questions it raised.
   satisfied even where an evaluated `leaf(1)` would be ill-formed.
 - In a **default member initializer** the use is checked where the initializer is used, as
   `std::source_location::current()` there reports that place. Aggregate initialization in a coroutine body takes that
-  coroutine's context. A constructor is not a coroutine, so a constructor that uses the initializer is ill-formed.
+  coroutine's context. A constructor is not a coroutine, so a constructor that uses the initializer is ill-formed, an
+  implicit one as in `S s;` included.
 - **[dcl.fct.def.coroutine]**: the optional promise member `context()`.
 - Nothing else changes. The parameter reaches `operator new` and the promise constructor through today's parameter
   preview. It is an ordinary parameter, so the language change alters no ABI. A function that adopts the parameter
@@ -182,10 +183,10 @@ wording questions it raised.
   specifies for a coroutine return statement. A suspend point can be in the middle of a full-expression,
   `f(std::string("a"), co_await s)` or `T x{a, co_await s, b}`, where a `goto` alone says nothing of the temporaries
   already made or the subobjects already initialized. The wording destroys those as [except.ctor] does for an exception,
-  but without matching any handler of the body, before it leaves the enclosing scopes. The prototype does this, in both
-  modes (`a_stop_inside_a_full_expression_destroys_what_it_made`). An
-  exception thrown by a destructor on the way out is handled as for `co_return` in the prototype. Wording question 12
-  asks whether it should call `std::terminate` instead.
+  but without matching any handler of the body, before it leaves the enclosing scopes. The prototype does this
+  (`a_stop_inside_a_full_expression_destroys_what_it_made`), and so does the emulation, by throwing. An exception thrown
+  by a destructor on the way out is handled as for `co_return` in the prototype. Wording question 12 asks whether it
+  should call `std::terminate` instead.
 - An awaiter that cannot stop declares no `await_stopped()`, or a `static constexpr` one that returns `false`. Then
   no check is generated.
 - **[dcl.fct.def.coroutine]**: the awaiters of `initial_suspend()` and `final_suspend()` must not be able to stop.
