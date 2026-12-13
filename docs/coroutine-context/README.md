@@ -1,8 +1,5 @@
 # Coroutine context and the stopped completion
 
-The overview of the design. Label: mixed. It compares the labels only in [Differences at a
-glance](#differences-at-a-glance), and each other section links to the file that owns its subject.
-
 Status: experiment on branch `feature/coroutine-context`, December 2026. Nothing is submitted yet. The goal is to have
 the design, an implementation in a compiler, and real code to discuss.
 

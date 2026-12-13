@@ -1,7 +1,7 @@
 # Alternatives set aside
 
-Part of [Coroutine context and the stopped completion](README.md). Label: mixed. The first four sections are designs
-for the standard that were considered and not proposed, with the reasons. The comparison with Capy and Corosio sets the
+Part of [Coroutine context and the stopped completion](README.md). The first four sections are designs for the
+standard that were considered and not proposed, with the reasons. The comparison with Capy and Corosio sets the
 proposal, as `mp_coro::task` uses it, against an existing design, and marks its `mp_coro` rows.
 
 The section on a cancellation point at every `co_await` also says what a task type may do on its own.
