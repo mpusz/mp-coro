@@ -118,10 +118,10 @@ coroutine frame (`b4c7d6f`).
   `bench/halo_check.cpp`: the measurements.
 - `bench/rejected_variant_a/`: variant A, for comparison only.
 
-[ce-1-context]: https://godbolt.org/z/KvnbP59YE
-[ce-2-stopped]: https://godbolt.org/z/f1YPK46K8
-[ce-3-protocol]: https://godbolt.org/z/sYE4W3G7W
-[ce-4-error-not-a-coroutine]: https://godbolt.org/z/T6KsdT4b5
-[ce-5-error-no-return-stopped]: https://godbolt.org/z/P9s9P3an5
-[ce-6-error-missing-context]: https://godbolt.org/z/5ex38n7xf
-[ce-7-stdexec]: https://godbolt.org/z/hKxzT54Ev
+[ce-1-context]: https://godbolt.org/z/EaYTYG9rd
+[ce-2-stopped]: https://godbolt.org/z/7xc4bfE48
+[ce-3-protocol]: https://godbolt.org/z/sxhxW37Gr
+[ce-4-error-not-a-coroutine]: https://godbolt.org/z/4f7brxacW
+[ce-5-error-no-return-stopped]: https://godbolt.org/z/enx6K6x7r
+[ce-6-error-missing-context]: https://godbolt.org/z/sdPbnhefj
+[ce-7-stdexec]: https://godbolt.org/z/resq5r58h

@@ -142,9 +142,11 @@ stdexec.
   `final_suspend`, which transfers to a small completion frame: one extra coroutine frame per operation.
 - **A task created in `connect`** (`as_sender([x](frame_context c) { return f(x, c); })`), from the receiver's
   `get_allocator`: a `std::pmr::polymorphic_allocator` gives its resource, `std::allocator` (or no allocator) `operator
-  new`, and any other allocator a `memory_resource` that allocates through it, owned by the operation. The completion
-  frame comes from the same memory. Ian Petersen's draft D4471R0, as we read it, also allocates at `connect`, but only
-  for functions returning `std::execution::function`, which are not promise-based coroutines.
+  new`, and any other allocator a `memory_resource` adapter over it (`counted_allocator_resource`), which lives as long
+  as anything it allocated. The completion frame comes from the same memory. A coroutine that the task creates with this
+  context may outlive the operation (`a_frame_may_outlive_the_operation_that_allocated_it`). Ian Petersen's draft
+  D4471R0, as we read it, also allocates at `connect`, but only for functions returning `std::execution::function`,
+  which are not promise-based coroutines.
 - **The cancellation point as a sender** (`experimental::stop_point`). In `start()` it reads `get_stop_token` from the
   receiver's environment and completes with `set_stopped()` if a stop was requested, `set_value()` otherwise. In a
   pipeline it stops what follows. Awaited in an `mp_coro::task`, it unwinds the task. Awaited in stdexec's
@@ -253,4 +255,4 @@ except `halo_check`, likewise have `_emulated` twins.
 
 The cost of the emulation is to be measured (see [Measurements](measurements.md#the-emulations-cost)).
 
-[ce-6-error-missing-context]: https://godbolt.org/z/5ex38n7xf
+[ce-6-error-missing-context]: https://godbolt.org/z/sdPbnhefj

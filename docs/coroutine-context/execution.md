@@ -104,9 +104,12 @@ the additions change the layout of its promise, so adopting them is an ABI decis
 
 Three additions to its promise:
 
-- `context()`, so that the coroutines created in the task's body get the task's context. What it returns for a task
-  created with an `allocator_arg_t` parameter is open (see [A context from an
-  allocator](proposal.md#a-context-from-an-allocator)).
+- `context()`, so that the coroutines created in the task's body get the task's context. For a task created with an
+  `allocator_arg_t` parameter, it returns a context made from that allocator (see [A context from an
+  allocator](proposal.md#a-context-from-an-allocator)). Without one, it returns a context made from the task's
+  default-constructed allocator. The coroutines it creates with a `frame_context` parameter then take their frames from
+  the same allocator. An allocator that needs a `memory_resource` adapter gets one that lives as long as anything it
+  allocated, so a coroutine that is spawned or returned may outlive the task, as it may with `allocator_arg_t`.
 - `operator new` recognizes a `frame_context` parameter as it recognizes `allocator_arg_t` today. That changes only
   functions that declare the parameter, and none does yet. A coroutine that declares both needs a rule (one wins, or
   ill-formed).
@@ -194,4 +197,4 @@ wording changes](#where-the-wording-changes)).
 
 [^awaitable-sender]: The exposition-only concept `awaitable-sender`, which requires `unhandled_stopped()`, is defined in [exec.coro.util] but no longer used there: P3941R4 (Scheduler Affinity) rewrote the cases of `as_awaitable` without it, so the concept itself is used nowhere (reported as cplusplus/draft#9468). This dead definition is independent of this proposal.
 
-[ce-7-stdexec]: https://godbolt.org/z/hKxzT54Ev
+[ce-7-stdexec]: https://godbolt.org/z/resq5r58h

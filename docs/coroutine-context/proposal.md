@@ -163,9 +163,14 @@ have a default constructor would compile without the context, which is the silen
 Proposed. A receiver's `get_allocator` gives an allocator, but a coroutine created with that allocator needs a
 `frame_context`. A `std::pmr::polymorphic_allocator` gives its resource, and `std::allocator` means `operator new`. Any
 other allocator whose pointer type is a raw pointer (as `std::execution::task` already mandates) needs a
-`memory_resource` that allocates through it, owned by whoever creates the coroutine. Without such an adapter in the
-standard, every framework writes its own (`mp_coro`'s is `allocator_resource<Alloc>` with `frame_resource<Alloc>` in
-`experimental/stdexec.h`, still in `detail`).
+`memory_resource` that allocates through it. The adapter is created by the library, not by the user, so the user cannot
+manage its lifetime. It therefore lives as long as anything it allocated: its creator holds one reference and every
+allocation one more, and the last to let go destroys it. That costs one allocation of the adapter, and an atomic
+increment and decrement per frame, only for such an allocator. A coroutine created from it may then outlive its creator,
+as with `allocator_arg_t`, where every frame keeps a copy of the allocator. A resource that the user names, as in
+`frame_context{&arena}`, has to outlive the frames, as with `std::pmr::polymorphic_allocator`. Without such an adapter
+in the standard, every framework writes its own (`mp_coro`'s is `counted_allocator_resource<Alloc>` with
+`frame_resource<Alloc>` in `experimental/stdexec.h`, still in `detail`).
 
 ### Whether an awaitable may stop
 
@@ -294,8 +299,8 @@ A `stopped { }` handler block (D4482R0 placeholder syntax) and asynchronous clea
 `co_using`). Because the stopped coroutine is resumed, both can run in its own body. Until then a library adaptor covers
 one await at a time (in `mp_coro`, `stopped_as_optional`).
 
-[ce-1-context]: https://godbolt.org/z/KvnbP59YE
-[ce-2-stopped]: https://godbolt.org/z/f1YPK46K8
-[ce-3-protocol]: https://godbolt.org/z/sYE4W3G7W
-[ce-4-error-not-a-coroutine]: https://godbolt.org/z/T6KsdT4b5
-[ce-5-error-no-return-stopped]: https://godbolt.org/z/P9s9P3an5
+[ce-1-context]: https://godbolt.org/z/EaYTYG9rd
+[ce-2-stopped]: https://godbolt.org/z/7xc4bfE48
+[ce-3-protocol]: https://godbolt.org/z/sxhxW37Gr
+[ce-4-error-not-a-coroutine]: https://godbolt.org/z/4f7brxacW
+[ce-5-error-no-return-stopped]: https://godbolt.org/z/enx6K6x7r

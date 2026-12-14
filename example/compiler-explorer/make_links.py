@@ -42,17 +42,49 @@ HERE = pathlib.Path(__file__).resolve().parent
 DOCS = HERE.parent.parent / "docs" / "coroutine-context"
 
 COMPILER = "clang_coroutine_context"  # the Clang prototype on Compiler Explorer
-OPTIONS = "-std=c++23 -O2"
+OPTIONS = "-std=c++23 -O3"
 LIBS = [{"name": "mp-coro", "ver": "feature-coroutine-context"}]
 EXTRA_LIBS = {"7-stdexec": [{"name": "stdexec", "ver": "trunk"}]}
+FONT = {"fontScale": 16, "fontUsePx": True}
+FILTERS = {
+    "binaryObject": False, "binary": False, "execute": False, "intel": True, "demangle": True,
+    "verboseDemangling": True, "labels": True, "libraryCode": False, "directives": True, "commentOnly": True,
+    "trim": False, "debugCalls": False,
+}
+
+
+def component(name: str, title: str, state: dict) -> dict:
+    return {"type": "component", "componentName": name, "componentState": state, "title": title,
+            "isClosable": True, "reorderEnabled": True}
+
+
+def stack(item: dict, **size) -> dict:
+    return {"type": "stack", "content": [item], "activeItemIndex": 0, "isClosable": True, "reorderEnabled": True,
+            **size}
 
 
 def state(path: pathlib.Path) -> dict:
-    compiler = {"id": COMPILER, "options": OPTIONS, "libs": LIBS + EXTRA_LIBS.get(path.stem, [])}
-    session = {"id": 1, "language": "c++", "source": path.read_text(), "compilers": [compiler]}
-    if "-error-" not in path.name:  # an example that compiles also runs
-        session["executors"] = [{"compiler": compiler}]
-    return {"sessions": [session]}
+    """The layout: the source on the left; on the right the assembly, and below it the program's output or, for an
+    example that must not compile, the compiler's diagnostics."""
+    libs = LIBS + EXTRA_LIBS.get(path.stem, [])
+    editor = component("codeEditor", "C++ source #1",
+                       {"id": 1, "source": path.read_text(), "lang": "c++", "filename": False, **FONT})
+    compiler = component("compiler", "Compiler", {
+        "id": 1, "compiler": COMPILER, "source": 1, "options": OPTIONS, "filters": FILTERS, "libs": libs,
+        "lang": "c++", "flagsViewOpen": False, "overrides": [], **FONT})
+    if "-error-" in path.name:
+        below = component("output", "Compiler output", {"compiler": 1, "editor": 1, "wrap": True, **FONT})
+    else:
+        below = component("executor", "Executor", {
+            "id": 1, "compilerName": "", "compiler": COMPILER, "source": 1, "options": OPTIONS, "execArgs": "",
+            "execStdin": "", "libs": libs, "lang": "c++", "compilationPanelShown": False, "compilerOutShown": False,
+            "argsPanelShown": False, "stdinPanelShown": False, "wrap": False, "overrides": [], "runtimeTools": [],
+            "fontScale": 18, "fontUsePx": True})
+    right = {"type": "column", "width": 50, "isClosable": True, "reorderEnabled": True,
+             "content": [stack(compiler, height=64), stack(below, height=36)]}
+    row = {"type": "row", "isClosable": True, "reorderEnabled": True,
+           "content": [stack(editor, width=50), right]}
+    return {"config": {"content": [row]}}
 
 
 def short_link(s: dict) -> str:
@@ -66,6 +98,15 @@ def short_link(s: dict) -> str:
 
 
 def local_link(s: dict) -> str:
+    # `clientstate` takes sessions, not a layout: Compiler Explorer arranges the panes itself
+    layout = s["config"]["content"][0]["content"]
+    editor = layout[0]["content"][0]["componentState"]
+    compiler = layout[1]["content"][0]["content"][0]["componentState"]
+    compiler = {"id": compiler["compiler"], "options": compiler["options"], "libs": compiler["libs"]}
+    session = {"id": 1, "language": "c++", "source": editor["source"], "compilers": [compiler]}
+    if layout[1]["content"][1]["content"][0]["componentName"] == "executor":
+        session["executors"] = [{"compiler": compiler}]
+    s = {"sessions": [session]}
     encoded = base64.urlsafe_b64encode(json.dumps(s, separators=(",", ":")).encode()).decode()
     return f"https://godbolt.org/clientstate/{encoded}"
 

@@ -3,9 +3,24 @@
 Every coroutine framework has to decide two things that C++20 left open: where a coroutine's frame gets its memory, and
 how a coroutine completes when its work is cancelled. Today each library decides them its own way. So when a coroutine
 of one library calls or awaits a coroutine of another, neither the caller's frame allocator nor a stopped completion
-crosses the boundary unless both libraries follow the same convention. `std::execution`, standardized in C++26, has its
-own: an `std::allocator_arg_t` parameter on every signature and call site, and `unhandled_stopped()`, after which a
-stopped coroutine is never resumed and its frame is destroyed from outside.
+crosses the boundary unless both libraries follow the same convention.
+
+The standard library has its own convention. A coroutine takes its frame allocator in an `std::allocator_arg_t`
+parameter (`std::generator`, and `std::execution::task` from P3552R3), and `std::execution`, standardized in C++26, adds
+`unhandled_stopped()` for a stop. It has two costs:
+
+- **The frame allocator is passed by hand.** Every coroutine that takes an allocator declares an `std::allocator_arg_t,
+  Alloc` pair, and every call passes the pair on. A call that forgets it compiles, if the allocator type is
+  default-constructible, and silently allocates with a default-constructed allocator.
+- **A stop ends a coroutine from outside.** `unhandled_stopped()` is what P2300R10 calls "a library extension of the
+  coroutine promise interface". Only a promise that has it can await a sender that may stop. After it, the coroutine's
+  body never runs again and its frame is destroyed from outside. So there is no place for a later language feature that
+  runs code in the body on a stop, such as a `stopped { }` block (D4482R0) or asynchronous cleanup (P1662R0). A
+  destructor that throws on that path calls `std::terminate`.
+
+A library cannot remove either cost by itself. The callee's `operator new` can learn the caller's allocator only through
+a parameter or a thread-local, unless the frame is created later, at `connect`, which a plain coroutine call cannot do.
+A library can make a resumed coroutine leave its scopes only by throwing, and every `catch (...)` on the way sees that.
 
 This design proposes two language rules, a few library additions, and changes to `std::execution` and
 `std::execution::task`. With them, the frame allocator and the stopped completion pass by one standard convention
@@ -23,15 +38,11 @@ A Clang prototype implements both rules. Every example below has a link to Compi
 ## The problem
 
 1. **Which allocator a coroutine frame comes from.** `promise_type::operator new` runs inside the call `f(args)`, before
-   anyone awaits the result, so the callee cannot learn its caller's allocator. Today's channels are an
-   `std::allocator_arg_t` parameter on every signature and call site (`std::execution::task`, P3552R3/P3980R1) or an
-   ambient thread-local slot (Capy, and P4506R0, which proposes to standardize it as
-   `std::pmr::get_current_frame_allocator()`).
+   anyone awaits the result. Besides `std::allocator_arg_t`, the other channel today is an ambient thread-local slot
+   (Capy, and P4506R0, which proposes to standardize it as `std::pmr::get_current_frame_allocator()`).
 2. **Cancellation.** A coroutine can complete by returning or by throwing, but it has no way to complete as stopped.
-   `std::execution` added `promise.unhandled_stopped()` as what P2300R10 itself calls "a library extension of the
-   coroutine promise interface". A promise without `unhandled_stopped()` cannot await a sender that may stop. With
-   `with_awaitable_senders`, a stop that reaches a calling coroutine whose promise lacks `unhandled_stopped()` calls
-   `std::terminate`. Capy reports a stop as an `error_code` that every level checks by hand.
+   With `with_awaitable_senders`, a stop that reaches a calling coroutine whose promise lacks `unhandled_stopped()`
+   calls `std::terminate`. Capy reports a stop as an `error_code` that every level checks by hand.
 
 These are two customization points, bound at different times and in different scopes:
 
@@ -245,7 +256,7 @@ compiler, and real code to discuss.
 | stdexec 0.11 | the implementation of `std::execution` the bridge and the examples use (0.11.0 from ConanCenter) |
 | `CoroutineContextPrototype.md` | the note of the Clang prototype, with its 13 wording questions ([building.md](building.md#the-prototype-compiler)) |
 
-[ce-1-context]: https://godbolt.org/z/KvnbP59YE
-[ce-2-stopped]: https://godbolt.org/z/f1YPK46K8
-[ce-4-error-not-a-coroutine]: https://godbolt.org/z/T6KsdT4b5
-[ce-5-error-no-return-stopped]: https://godbolt.org/z/P9s9P3an5
+[ce-1-context]: https://godbolt.org/z/EaYTYG9rd
+[ce-2-stopped]: https://godbolt.org/z/7xc4bfE48
+[ce-4-error-not-a-coroutine]: https://godbolt.org/z/4f7brxacW
+[ce-5-error-no-return-stopped]: https://godbolt.org/z/enx6K6x7r
