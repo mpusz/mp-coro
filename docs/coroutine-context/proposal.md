@@ -1,7 +1,7 @@
 # The proposal: the language rules and the library support
 
-Part of [Coroutine context and the stopped completion](README.md). Label: Proposed, with one Against C++26 section
-([Against C++26](#against-c26)).
+Part of [Coroutine context and the stopped completion](README.md). What it changes against C++26 is in
+[Against C++26](#against-c26).
 
 The rules are implemented in a Clang prototype (see [The prototype compiler](building.md#the-prototype-compiler)). The
 changes to `std::execution` are in [Integration with `std::execution`](execution.md).

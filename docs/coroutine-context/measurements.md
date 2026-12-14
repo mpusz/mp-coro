@@ -1,6 +1,6 @@
 # Measurements
 
-Part of [Coroutine context and the stopped completion](README.md). Label: Prototype.
+Part of [Coroutine context and the stopped completion](README.md).
 
 `mp_coro` and the prototype, measured. The numbers back the performance statements against C++26.
 

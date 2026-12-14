@@ -1,6 +1,6 @@
 # Building and the prototype
 
-Part of [Coroutine context and the stopped completion](README.md). Label: Prototype.
+Part of [Coroutine context and the stopped completion](README.md).
 
 ## Try it online
 

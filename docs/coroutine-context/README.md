@@ -189,8 +189,8 @@ The full rule: [Rule 2](proposal.md#rule-2-await_stopped-and-return_stopped).
 
 ## Where to read on
 
-The examples above use `mp_coro`, a coroutine library written the way the rules allow: `mp_coro::task<T>` and
-its algorithms (`sync_await`, `when_all`, `spawn`). They need the Clang prototype. Without it, the same library builds
+The examples above use `mp_coro`, a coroutine library that uses the proposed rules: `mp_coro::task<T>`
+and its algorithms (`sync_await`, `when_all`, `spawn`). They need the Clang prototype. Without it, the same library builds
 on any C++23 compiler through an emulation, described in
 [mp-coro.md](mp-coro.md#without-compiler-support-the-emulation), with its cost in
 [measurements.md](measurements.md#the-emulations-cost).
@@ -202,19 +202,6 @@ on any C++23 compiler through an emulation, described in
 - [alternatives.md](alternatives.md): the designs set aside, and the comparison with Capy and Corosio.
 - [measurements.md](measurements.md): what is measured, and the first numbers.
 - [building.md](building.md): the examples on Compiler Explorer, the Clang prototype, building, and the files.
-
-### Labels
-
-Each file names its label in its first paragraph, under these labels:
-
-- **Proposed**: what this design asks the standard to add or change. The language rules, the changes to
-  `std::execution::as_awaitable`, `connect-awaitable` and `std::execution::task`, and the library additions a coroutine
-  framework needs (`frame_context`, a context from an allocator, the trait that tells whether an awaitable may stop, a
-  cancellation point, and `frame_context_promise` as a candidate for a separate, library-only proposal).
-- **Against C++26**: what that does to the current standard: what is gained, what is lost, and which behavior differs.
-- **`mp_coro` only**: choices of this library and of the experiment (`mp_coro::task`, its algorithms, the bridge to
-  stdexec, the emulation). None of it is proposed. Another library may decide differently.
-- **Prototype**: the Clang prototype, the build and the measurements.
 
 ### Status
 

@@ -1,6 +1,6 @@
 # The `mp_coro` library
 
-Part of [Coroutine context and the stopped completion](README.md). Label: `mp_coro` only.
+Part of [Coroutine context and the stopped completion](README.md).
 
 This file describes choices of this library and of the experiment (`mp_coro::task`, its algorithms, the bridge to
 stdexec, the emulation). None of it is proposed.

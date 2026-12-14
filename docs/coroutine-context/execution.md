@@ -1,7 +1,7 @@
 # Integration with `std::execution`
 
-Part of [Coroutine context and the stopped completion](README.md). Label: Proposed, with one Against C++26 section
-([Against C++26](#against-c26)).
+Part of [Coroutine context and the stopped completion](README.md). What it changes against C++26 is in
+[Against C++26](#against-c26).
 
 First what the proposal changes in `std::execution` and how the proposed interfaces meet it, then how
 `std::execution::task` adopts it, then how that differs from C++26. What `mp_coro` adds on top is in [The bridge to
