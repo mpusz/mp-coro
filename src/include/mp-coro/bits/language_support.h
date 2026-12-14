@@ -32,10 +32,10 @@
 //                                   whose promise has no `return_stopped()` cannot await such an awaiter.
 //
 // Both default to 1 with the Clang prototype (mpusz/llvm-project, branch `feature/coroutine-context`) and to 0
-// elsewhere; either can be forced with `-D...=0` (or `=1`). With 0, the library emulates the rule: every such piece of
-// code is marked `WORKAROUND(no compiler support)` and compiled only under `#if !MP_CORO_LANG_...`. The emulation
-// exists for unit tests and measurements on today's compilers; the examples and the documentation show the language
-// version.
+// elsewhere; the variant A prototype (branch `feature/coroutine-context-frame-hook`) gets only the first. Either can be
+// forced with `-D...=0` (or `=1`). With 0, the library emulates the rule: every such piece of code is marked
+// `WORKAROUND(no compiler support)` and compiled only under `#if !MP_CORO_LANG_...`. The emulation exists for unit
+// tests and measurements on today's compilers; the examples and the documentation show the language version.
 
 #if defined(__has_builtin)
 #if __has_builtin(__builtin_current_coroutine_context)
@@ -46,17 +46,31 @@
 #define MP_CORO_DETAIL_HAS_COROUTINE_CONTEXT_PROTOTYPE 0
 #endif
 
+// `await_stopped()` has no builtin to test for. Both prototypes implement `__builtin_current_coroutine_context()`, but
+// only `feature/coroutine-context` implements `await_stopped()`; the variant A prototype
+// (`feature/coroutine-context-frame-hook`, recognized by `__builtin_coro_set_stopped`) ignores the member, so an
+// awaiter that reports a stop would resume the body as if it had completed. With that compiler the library emulates
+// the rule.
+#if defined(__has_builtin)
+#if MP_CORO_DETAIL_HAS_COROUTINE_CONTEXT_PROTOTYPE && !__has_builtin(__builtin_coro_set_stopped)
+#define MP_CORO_DETAIL_HAS_AWAIT_STOPPED_PROTOTYPE 1
+#endif
+#endif
+#ifndef MP_CORO_DETAIL_HAS_AWAIT_STOPPED_PROTOTYPE
+#define MP_CORO_DETAIL_HAS_AWAIT_STOPPED_PROTOTYPE 0
+#endif
+
 #ifndef MP_CORO_LANG_COROUTINE_CONTEXT
 #define MP_CORO_LANG_COROUTINE_CONTEXT MP_CORO_DETAIL_HAS_COROUTINE_CONTEXT_PROTOTYPE
 #endif
 
 #ifndef MP_CORO_LANG_AWAIT_STOPPED
-#define MP_CORO_LANG_AWAIT_STOPPED MP_CORO_DETAIL_HAS_COROUTINE_CONTEXT_PROTOTYPE
+#define MP_CORO_LANG_AWAIT_STOPPED MP_CORO_DETAIL_HAS_AWAIT_STOPPED_PROTOTYPE
 #endif
 
 #if MP_CORO_LANG_COROUTINE_CONTEXT && !MP_CORO_DETAIL_HAS_COROUTINE_CONTEXT_PROTOTYPE
 #error "MP_CORO_LANG_COROUTINE_CONTEXT=1 needs a compiler that implements `std::current_coroutine_context()`"
 #endif
-#if MP_CORO_LANG_AWAIT_STOPPED && !MP_CORO_DETAIL_HAS_COROUTINE_CONTEXT_PROTOTYPE
+#if MP_CORO_LANG_AWAIT_STOPPED && !MP_CORO_DETAIL_HAS_AWAIT_STOPPED_PROTOTYPE
 #error "MP_CORO_LANG_AWAIT_STOPPED=1 needs a compiler that implements `await_stopped()`"
 #endif

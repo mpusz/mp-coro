@@ -185,6 +185,32 @@ void stop_unwinds_every_level_innermost_first_before_the_root_returns()
   CHECK((events == std::vector<std::string>{"~leaf", "~middle", "~top"}));
 }
 
+// Any awaiter, not only the library's, may report a stop. A compiler that accepts `await_stopped()` without
+// implementing the rule (the variant A prototype, `feature/coroutine-context-frame-hook`) resumes the body instead:
+// then language_support.h must select the emulation.
+struct reports_a_stop {
+  static constexpr bool await_ready() noexcept { return true; }
+  static void await_suspend(std::coroutine_handle<>) noexcept {}
+  static constexpr bool await_stopped() noexcept { return true; }
+  static constexpr int await_resume() noexcept { return 42; }
+};
+static_assert(mp_coro::may_stop<reports_a_stop>);
+
+task<int> awaits_an_awaiter_that_stops(CALLER_CONTEXT)
+{
+  trace t("awaiter");
+  const int v = co_await reports_a_stop{};
+  record("awaiter: resumed");
+  co_return v;
+}
+
+void an_awaiter_that_reports_a_stop_leaves_the_body()
+{
+  events.clear();
+  CHECK(!mp_coro::sync_await(awaits_an_awaiter_that_stops(frame_context{})));
+  CHECK((events == std::vector<std::string>{"~awaiter"}));
+}
+
 task<int> handles_the_stop(CALLER_CONTEXT)
 {
   trace t("handler");
@@ -525,6 +551,7 @@ int main()
   a_coroutine_lambda_gets_the_context();
   sync_await_returns_an_optional_for_what_may_stop();
   stop_unwinds_every_level_innermost_first_before_the_root_returns();
+  an_awaiter_that_reports_a_stop_leaves_the_body();
   a_stop_can_be_handled_around_one_await();
   exceptions_still_travel_as_exceptions();
   a_stop_from_another_thread_resumes_and_unwinds_there();
