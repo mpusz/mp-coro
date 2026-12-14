@@ -147,9 +147,9 @@ stdexec.
   for functions returning `std::execution::function`, which are not promise-based coroutines.
 - **The cancellation point as a sender** (`experimental::stop_point`). In `start()` it reads `get_stop_token` from the
   receiver's environment and completes with `set_stopped()` if a stop was requested, `set_value()` otherwise. In a
-  pipeline it stops what follows. Awaited in an `mp_coro::task`, it unwinds the task. Awaited in a
-  `std::execution::task`, it calls `unhandled_stopped()`, as any stopped sender does there
-  (`stop_point_stops_only_after_a_request`).
+  pipeline it stops what follows. Awaited in an `mp_coro::task`, it unwinds the task. Awaited in stdexec's
+  `std::execution::task` (which has not adopted the proposal), it calls `unhandled_stopped()`, as any stopped sender
+  does there (`stop_point_stops_only_after_a_request`).
 - **stdexec's own queries.** stdexec 0.11 has its own `get_stop_token` and `get_allocator` tags, and the task's
   environment answers them too. The task also reads the stop token of a coroutine whose environment answers only
   stdexec's tags (`exec::task`'s), so that each library's coroutines and awaiters work with the other's. With a standard

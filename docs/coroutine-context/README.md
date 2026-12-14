@@ -1,8 +1,16 @@
 # Coroutine context and the stopped completion
 
-Every coroutine framework has to decide two things that C++20 left open: where a coroutine's frame gets its memory,
-and how a coroutine completes when its work is cancelled. Today each library decides them its own way. This design
-proposes two language rules that answer both for a coroutine type that adopts them:
+Every coroutine framework has to decide two things that C++20 left open: where a coroutine's frame gets its memory, and
+how a coroutine completes when its work is cancelled. Today each library decides them its own way. So when a coroutine
+of one library calls or awaits a coroutine of another, neither the caller's frame allocator nor a stopped completion
+crosses the boundary unless both libraries follow the same convention. `std::execution`, standardized in C++26, has its
+own: an `std::allocator_arg_t` parameter on every signature and call site, and `unhandled_stopped()`, after which a
+stopped coroutine is never resumed and its frame is destroyed from outside.
+
+This design proposes two language rules, a few library additions, and changes to `std::execution` and
+`std::execution::task`. With them, the frame allocator and the stopped completion pass by one standard convention
+between coroutines of different libraries that adopt them, `std::execution::task` included, and the stopped completion
+also passes between them and the senders of `std::execution`. The rules apply to a coroutine type that adopts them:
 
 - **Rule 1, the caller's context.** A coroutine can take its caller's context, such as a memory resource, in a default
   argument. A call from another coroutine does not have to pass it. Only the root of the chain, such as `main`, does.
@@ -141,8 +149,11 @@ The full rule: [Rule 2](proposal.md#rule-2-await_stopped-and-return_stopped).
   library-only proposal.
 - [`as_awaitable` chooses by the promise](execution.md#proposed-as_awaitable-chooses-by-the-promise), and the promise of
   [`connect-awaitable`](execution.md#proposed-connect-of-an-awaitable-that-may-stop) gets `return_stopped()`.
-- [Nothing that compiles today changes meaning](proposal.md#nothing-that-compiles-today-changes-meaning), except an
-  awaiter or a promise that already has a member named `await_stopped` or `return_stopped` for another purpose.
+- [`std::execution::task` adopts the proposal](execution.md#proposed-stdexecutiontask-adopts-the-proposal): its promise
+  gets `context()` and `return_stopped()`, and its `operator new` recognizes a `frame_context` parameter.
+- [Nothing that compiles today changes meaning](proposal.md#nothing-that-compiles-today-changes-meaning), except that a
+  stopped `std::execution::task` is resumed and unwinds itself, and except an awaiter or a promise that already has a
+  member named `await_stopped` or `return_stopped` for another purpose.
 
 ## Differences at a glance
 
@@ -174,7 +185,7 @@ on any C++23 compiler through an emulation, described in
 [measurements.md](measurements.md#the-emulations-cost).
 
 - [proposal.md](proposal.md): the language rules, the library support, open questions, and the rules against C++26.
-- [execution.md](execution.md): the changes to `std::execution`, and adopting the proposal in `std::execution::task`.
+- [execution.md](execution.md): the changes to `std::execution` and to `std::execution::task`.
 - [mp-coro.md](mp-coro.md): the library on top: the task, its algorithms, the bridge to stdexec, its tools against the
   standard ones, the stop token, and the emulation.
 - [alternatives.md](alternatives.md): the designs set aside, and the comparison with Capy and Corosio.
@@ -185,9 +196,10 @@ on any C++23 compiler through an emulation, described in
 
 Each file names its label in its first paragraph, under these labels:
 
-- **Proposed**: what this design asks the standard to add or change. The language rules, the change to
-  `std::execution::as_awaitable`, and the library names a coroutine framework needs (`frame_context`, and
-  `frame_context_promise` as a candidate for a separate, library-only proposal).
+- **Proposed**: what this design asks the standard to add or change. The language rules, the changes to
+  `std::execution::as_awaitable`, `connect-awaitable` and `std::execution::task`, and the library additions a coroutine
+  framework needs (`frame_context`, a context from an allocator, the trait that tells whether an awaitable may stop, a
+  cancellation point, and `frame_context_promise` as a candidate for a separate, library-only proposal).
 - **Against C++26**: what that does to the current standard: what is gained, what is lost, and which behavior differs.
 - **`mp_coro` only**: choices of this library and of the experiment (`mp_coro::task`, its algorithms, the bridge to
   stdexec, the emulation). None of it is proposed. Another library may decide differently.
@@ -195,9 +207,12 @@ Each file names its label in its first paragraph, under these labels:
 
 ### Status
 
-An experiment on branch `feature/coroutine-context`, December 2026. It is to become two WG21 papers, one for each rule.
-`frame_context_promise` may become a third, library-only one. Nothing is submitted yet. The goal is to have the
-design, an implementation in a compiler, and real code to discuss.
+An experiment on branch `feature/coroutine-context`, December 2026. It is to become two WG21 papers. The first proposes
+Rule 1 with `frame_context`, a context from an allocator, and the frame context in `std::execution::task`. The second
+proposes Rule 2 with the trait that tells whether an awaitable may stop, a cancellation point, the changes to
+`as_awaitable` and `connect-awaitable`, and `return_stopped()` in `std::execution::task`. `frame_context_promise` may
+become a third, library-only one. Nothing is submitted yet. The goal is to have the design, an implementation in a
+compiler, and real code to discuss.
 
 ### Terms
 

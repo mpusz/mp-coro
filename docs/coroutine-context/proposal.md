@@ -222,24 +222,29 @@ library](#example-the-protocol-without-a-library) shows the last row and `contex
   virtual call, where `allocator_arg_t` with a concrete allocator can be inlined. `allocator_arg_t` remains for that
   case.
 - **Different behavior:** none for code that declares none of the new members (see [Nothing that compiles today changes
-  meaning](#nothing-that-compiles-today-changes-meaning)).
+  meaning](#nothing-that-compiles-today-changes-meaning)), except a stop in `std::execution::task`, which adopts
+  `return_stopped()` (see [What changes in behavior](execution.md#what-changes-in-behavior)).
 
 What `std::execution` gains and loses is in [execution.md](execution.md#against-c26).
 
 ### Nothing that compiles today changes meaning
 
 - The compiler asks for the new members only where they are declared: `await_stopped()` on an awaiter,
-  `return_stopped()` and `context()` on a promise. A program that declares none of them gets the same code as today. The
-  exception is an awaiter that already has a member named `await_stopped` for another purpose. Such an awaiter would
-  change meaning. The `await_` prefix belongs to the protocol, as `await_ready` does. The same holds for a promise that
-  already has a member named `return_stopped` for another purpose. The updated `as_awaitable` would take the new branch
-  for it, and the sender's stop would call that member. `return_` is the prefix of the protocol's `return_value` and
-  `return_void`. A promise with an unrelated `context()` is asked for it only where `std::current_coroutine_context()`
-  is evaluated, which no existing code does, and a result that does not convert to the parameter's type is diagnosed.
-- No ABI change: the frame layout, `std::coroutine_handle` and every existing signature stay. A function that adopts the
-  context parameter changes its own signature, as adding any parameter does.
+  `return_stopped()` and `context()` on a promise. A program that declares none of them gets the same code as today
+  (except through `std::execution::task`, below). The exception is an awaiter that already has a member named
+  `await_stopped` for another purpose. Such an awaiter would change meaning. The `await_` prefix belongs to the
+  protocol, as `await_ready` does. The same holds for a promise that already has a member named `return_stopped` for
+  another purpose. The updated `as_awaitable` would take the new branch for it, and the sender's stop would call that
+  member. `return_` is the prefix of the protocol's `return_value` and `return_void`. A promise with an unrelated
+  `context()` is asked for it only where `std::current_coroutine_context()` is evaluated, which no existing code does,
+  and a result that does not convert to the parameter's type is diagnosed.
+- No ABI change in the language rules: the frame layout, `std::coroutine_handle` and every existing signature stay. A
+  function that adopts the context parameter changes its own signature, as adding any parameter does. For an
+  implementation that has shipped `std::execution::task`, the additions change the layout of its promise (see [Nothing
+  in C++26 has to change first](execution.md#nothing-in-c26-has-to-change-first)).
 - The protocols of `std::execution` stay (see [execution.md](execution.md#against-c26)). The await-time environment is
-  the one of `std::execution` (`get_env`, `get_stop_token`, `get_allocator`).
+  the one of `std::execution` (`get_env`, `get_stop_token`, `get_allocator`). Only a stop in `std::execution::task`
+  takes another path, because its promise adopts `return_stopped()`.
 - A coroutine type that adopts nothing still works with one that does (see [Meeting a coroutine type that adopts
   nothing](#meeting-a-coroutine-type-that-adopts-nothing)).
 

@@ -1,11 +1,11 @@
 # Integration with `std::execution`
 
-Part of [Coroutine context and the stopped completion](README.md). Label: Proposed, with two Against C++26 sections
-([Adopting the proposal in `std::execution::task`](#adopting-the-proposal-in-stdexecutiontask) and [Against
-C++26](#against-c26)).
+Part of [Coroutine context and the stopped completion](README.md). Label: Proposed, with one Against C++26 section
+([Against C++26](#against-c26)).
 
-First what the proposal itself changes in `std::execution` and how the proposed interfaces meet it, then how that
-differs from C++26. What `mp_coro` adds on top is in [The bridge to stdexec](mp-coro.md#the-bridge-to-stdexec).
+First what the proposal changes in `std::execution` and how the proposed interfaces meet it, then how
+`std::execution::task` adopts it, then how that differs from C++26. What `mp_coro` adds on top is in [The bridge to
+stdexec](mp-coro.md#the-bridge-to-stdexec).
 
 ## Proposed: `as_awaitable` chooses by the promise
 
@@ -13,9 +13,9 @@ An addition to [exec.as.awaitable]: when the awaiting promise has `return_stoppe
 `set_stopped()` in itself and resumes the coroutine. Its `await_stopped()` returns `true`, and the coroutine unwinds as
 from any other stop. When the promise has no `return_stopped()`, `as_awaitable` is what it is today: `set_stopped()`
 calls the promise's `unhandled_stopped()`, and the coroutine is never resumed. A promise with both gets the new one. The
-choice is static, and a promise that does not declare `return_stopped()`, which is every standard promise today, gets
-exactly the C++26 behavior. The branch must not declare `await_stopped()`. Otherwise, with the language rule, every
-promise without `return_stopped()` would need one.
+choice is static, and a promise that does not declare `return_stopped()`, which is every standard promise today (before
+the adoption below), gets exactly the C++26 behavior. The branch must not declare `await_stopped()`. Otherwise, with the
+language rule, every promise without `return_stopped()` would need one.
 
 **A sender that cannot stop costs nothing.** In the new branch, when the sender's completion signatures in the awaiting
 promise's environment have no `set_stopped_t()`, the sender-awaitable's `await_stopped()` is a `static constexpr`
@@ -87,21 +87,26 @@ proposal leaves two things to the library: whether it offers that, and what a co
 first](#nothing-in-c26-has-to-change-first), and what `mp_coro::task` answers in [The bridge to
 stdexec](mp-coro.md#the-bridge-to-stdexec).
 
-## Adopting the proposal in `std::execution::task`
+## Proposed: `std::execution::task` adopts the proposal
 
-Label: Against C++26. `std::execution::task` cannot drop anything C++26 ships. This section and [Against
-C++26](#against-c26) list what it, or a coroutine type designed for `std::execution` after it, gains, loses and changes
-by adopting the proposal.
+Without this adoption, `std::execution::task` would pass no context to the coroutines it creates, would take none
+through a `frame_context` parameter, and would receive the stop of a coroutine of another library only as a sender's
+`set_stopped()`, destroyed from outside instead of unwound. `std::execution::task` cannot drop anything C++26 ships, so
+it adopts the proposal by additions only. The first paper proposes `context()` and the `frame_context` parameter below,
+and the second proposes `return_stopped()`. What it gains, loses and changes is in [Against C++26](#against-c26).
 
 ### Nothing in C++26 has to change first
 
-Every step `std::execution::task` would take is an addition, possible in a later standard (or as a defect report), and
-code written against C++26 keeps compiling. For an implementation that has shipped `std::execution::task`, the additions
-change the layout of its promise, so adopting them is an ABI decision there.
+Every step `std::execution::task` takes is an addition, possible in a later standard (or, for `context()` and the
+parameter, as a defect report), and code written against C++26 keeps compiling. Only a stop behaves differently (see
+[What changes in behavior](#what-changes-in-behavior)). For an implementation that has shipped `std::execution::task`,
+the additions change the layout of its promise, so adopting them is an ABI decision there.
 
-Three additions to its promise, no change to anything else of it:
+Three additions to its promise:
 
-- `context()`, so that the coroutines created in the task's body get the task's context.
+- `context()`, so that the coroutines created in the task's body get the task's context. What it returns for a task
+  created with an `allocator_arg_t` parameter is open (see [A context from an
+  allocator](proposal.md#a-context-from-an-allocator)).
 - `operator new` recognizes a `frame_context` parameter as it recognizes `allocator_arg_t` today. That changes only
   functions that declare the parameter, and none does yet. A coroutine that declares both needs a rule (one wins, or
   ill-formed).
@@ -128,18 +133,18 @@ task's own receiver is completed. After the adoption the coroutine is resumed an
 and the order stay the same. Three things differ. The body runs again on the way out, which a later `stopped { }` block
 needs. `final_suspend` runs. A destructor that throws on that path is handled as for `co_return` (see [Open
 questions](proposal.md#open-questions)). Today the same throw calls `std::terminate`, because it leaves `destroy()`
-inside the `noexcept` `unhandled_stopped()`. The paper has to name these differences as the behavioral change of the
-adoption.
+inside the `noexcept` `unhandled_stopped()`. The second paper has to name these differences as the behavioral change of
+the adoption.
 
 ## Against C++26
 
-- **No existing code changes behavior.** The protocols of `std::execution` stay: `unhandled_stopped()`,
+- **Only a stop in `std::execution::task` changes behavior** (see [What changes in
+  behavior](#what-changes-in-behavior)). The protocols of `std::execution` stay: `unhandled_stopped()`,
   `allocator_arg_t`, and `as_awaitable`, which gets a branch for promises with `return_stopped()` and keeps today's
-  behavior for every other one. No standard promise has `return_stopped()`, so every standard promise gets the C++26
-  `as_awaitable`. No standard awaiter declares `await_stopped()`. For user types, see [Nothing that compiles today
-  changes meaning](proposal.md#nothing-that-compiles-today-changes-meaning).
-- **A coroutine type that adopts `return_stopped()` changes its own behavior on a stop** (see [What changes in
-  behavior](#what-changes-in-behavior)).
+  behavior for every other one. Of the standard promises, only those of `std::execution::task` and `connect-awaitable`
+  get `return_stopped()`. The second changes nothing for an awaiter that does not declare `await_stopped()`. For user
+  types, see [Nothing that compiles today changes meaning](proposal.md#nothing-that-compiles-today-changes-meaning).
+- **Any other coroutine type that adopts `return_stopped()` changes its own behavior on a stop** in the same way.
 
 ### Gained
 
@@ -164,9 +169,9 @@ wording changes](#where-the-wording-changes)).
 **Better.**
 
 - A stopped coroutine is resumed and leaves its scopes from the suspend point, as `co_return` does. With
-  `unhandled_stopped()` its body never runs again: the frame is destroyed from outside (in `std::execution::task`, by
-  `unhandled_stopped()` itself). So only with the rule can a `stopped { }` handler, or asynchronous cleanup (P1662R0),
-  run in the body.
+  `unhandled_stopped()` its body never runs again: the frame is destroyed from outside (in C++26's
+  `std::execution::task`, by `unhandled_stopped()` itself). So only with the rule can a `stopped { }` handler, or
+  asynchronous cleanup (P1662R0), run in the body.
 - In a coroutine whose type cannot complete as stopped, awaiting something that may stop is a compile error, for every
   awaiter that uses the new protocol. C++26 gives this compile error only for senders.
 - The frame allocator is an ordinary parameter, so a coroutine can be created in `connect` with the receiver's allocator
