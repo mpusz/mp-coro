@@ -101,21 +101,33 @@ struct awaiting_env : mp_coro::detail::promise_env {
 
 /// A memory resource that allocates through an allocator that is not a `std::pmr::polymorphic_allocator`. Frames need
 /// no stronger alignment than `std::max_align_t`. For allocators whose pointer is a raw pointer.
+///
+/// It lives as long as anything it allocated: its creator holds one reference and every allocation one more, and the
+/// last to let go destroys it and frees it through the allocator it was created with. So a frame created from it may
+/// outlive its creator (a task that is spawned, or returned from the task that created it).
 template<typename Alloc>
-class allocator_resource final : public std::pmr::memory_resource {
+class counted_allocator_resource final : public std::pmr::memory_resource {
   using unit = std::max_align_t;
   using unit_allocator = typename std::allocator_traits<Alloc>::template rebind_alloc<unit>;
+  using self_allocator = typename std::allocator_traits<Alloc>::template rebind_alloc<counted_allocator_resource>;
   unit_allocator alloc_;
+  std::atomic<std::size_t> references_{1};  // the creator's
+
+  explicit counted_allocator_resource(const Alloc& alloc) : alloc_(alloc) {}
+  ~counted_allocator_resource() override = default;
 
   static std::size_t units(std::size_t bytes) noexcept { return (bytes + sizeof(unit) - 1) / sizeof(unit); }
   void* do_allocate(std::size_t bytes, [[maybe_unused]] std::size_t alignment) override
   {
     assert(alignment <= alignof(unit));
-    return std::allocator_traits<unit_allocator>::allocate(alloc_, units(bytes));
+    void* const p = std::allocator_traits<unit_allocator>::allocate(alloc_, units(bytes));
+    references_.fetch_add(1, std::memory_order_relaxed);
+    return p;
   }
   void do_deallocate(void* p, std::size_t bytes, std::size_t) override
   {
     std::allocator_traits<unit_allocator>::deallocate(alloc_, static_cast<unit*>(p), units(bytes));
+    release();
   }
   [[nodiscard]] bool do_is_equal(const std::pmr::memory_resource& other) const noexcept override
   {
@@ -123,7 +135,29 @@ class allocator_resource final : public std::pmr::memory_resource {
   }
 
 public:
-  explicit allocator_resource(const Alloc& alloc) : alloc_(alloc) {}
+  /// A new resource, allocated through `alloc` and holding the caller's reference.
+  [[nodiscard]] static counted_allocator_resource* create(const Alloc& alloc)
+  {
+    self_allocator a(alloc);
+    counted_allocator_resource* const p = std::allocator_traits<self_allocator>::allocate(a, 1);
+    try {
+      return ::new (static_cast<void*>(p)) counted_allocator_resource(alloc);
+    } catch (...) {
+      std::allocator_traits<self_allocator>::deallocate(a, p, 1);
+      throw;
+    }
+  }
+  counted_allocator_resource(const counted_allocator_resource&) = delete;
+  counted_allocator_resource& operator=(const counted_allocator_resource&) = delete;
+
+  /// Gives up one reference: the creator's, or one allocation's.
+  void release() noexcept
+  {
+    if (references_.fetch_sub(1, std::memory_order_acq_rel) != 1) return;
+    self_allocator a(alloc_);
+    this->~counted_allocator_resource();
+    std::allocator_traits<self_allocator>::deallocate(a, this, 1);
+  }
 };
 
 template<typename Env>
@@ -140,14 +174,16 @@ struct env_allocator<Env> {
 /// allocator, a resource that allocates through it.
 template<typename Alloc>
 class frame_resource {
-  allocator_resource<Alloc> resource_;
+  counted_allocator_resource<Alloc>* resource_;
 public:
   template<typename Env>
-  explicit frame_resource(const Env& env) : resource_(stdexec::get_allocator(env))
+  explicit frame_resource(const Env& env) :
+      resource_(counted_allocator_resource<Alloc>::create(stdexec::get_allocator(env)))
   {
   }
   frame_resource(frame_resource&&) = delete;
-  [[nodiscard]] std::pmr::memory_resource* get() noexcept { return &resource_; }
+  ~frame_resource() { resource_->release(); }  // the frames it allocated may still hold it
+  [[nodiscard]] std::pmr::memory_resource* get() const noexcept { return resource_; }
 };
 // no allocator: `operator new`
 template<>

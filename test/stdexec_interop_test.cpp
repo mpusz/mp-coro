@@ -355,13 +355,36 @@ void any_allocator_of_the_pipeline_allocates_the_frames()
   const auto r =
     stdexec::sync_wait(stdexec::write_env(as_sender([&](frame_context c) -> task<int> {
                                             return [](int* seen, std::atomic<int>* l, frame_context) -> task<int> {
-                                              *seen = l->load();  // the root's frame and this one
+                                              *seen = l->load();  // the adapter, the root's frame and this one
                                               co_return 3;
                                             }(&during, &live, c);
                                           }),
                                           stdexec::prop{stdexec::get_allocator, counting_allocator<std::byte>(&live)}));
   CHECK(r && std::get<0>(*r) == 3);
-  CHECK(during == 2);
+  CHECK(during == 3);
+  CHECK(live == 0);
+}
+
+[[gnu::noinline]] task<int> outlives_its_creator(CALLER_CONTEXT) { co_return 9; }
+
+void a_frame_may_outlive_the_operation_that_allocated_it()
+{
+  // the task created in `connect` returns a child created with its context: the child outlives the operation, and the
+  // adapter of the allocator lives as long as the child's frame
+  std::atomic<int> live = 0;
+  {
+    auto r = stdexec::sync_wait(stdexec::write_env(
+      as_sender([](frame_context c) -> task<task<int>> {
+        return [](frame_context) -> task<task<int>> { co_return outlives_its_creator WITH_CONTEXT(); }(c);
+      }),
+      stdexec::prop{stdexec::get_allocator, counting_allocator<std::byte>(&live)}));
+    CHECK(r);
+    task<int> child = std::move(std::get<0>(*r));
+    r.reset();
+    CHECK(live == 2);  // the operation is gone: the child's frame and the adapter remain
+    const std::optional<int> v = mp_coro::sync_await(std::move(child));
+    CHECK(v && *v == 9);
+  }
   CHECK(live == 0);
 }
 
@@ -685,6 +708,7 @@ int main()
   a_task_takes_the_allocator_and_the_stop_token_of_the_pipeline();
   a_task_passes_the_allocator_on_to_the_senders_it_awaits();
   any_allocator_of_the_pipeline_allocates_the_frames();
+  a_frame_may_outlive_the_operation_that_allocated_it();
   a_stop_of_the_pipeline_reaches_a_sender_awaited_in_a_task();
   a_sender_that_cannot_stop_needs_no_stop_hook();
   read_env_gives_the_same_stop_token();
