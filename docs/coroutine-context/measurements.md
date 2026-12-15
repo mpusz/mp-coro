@@ -18,9 +18,9 @@ The numbers behind the performance statements of the other pages, measured with 
 A ThinkPad P1 Gen 8 (Intel Core Ultra 9 285H) on native Ubuntu 26.10, kernel 7.3, the `performance` governor, turbo
 off, on AC power, every benchmark pinned to P-core 2. The compiler is the prototype (`mpusz/llvm-project` `3d1ede1`),
 Release, static `libstdc++`, with stdexec 0.11.0. Each number is the median of 5 runs, each run the best of 15 timed
-loops. The results below were measured on 2026-12-15, with the runs of this branch before and after a task became a
-sender interleaved. The sections [Without the language rules](#without-the-language-rules) and [Variant A, compared in
-the compiler](#variant-a-compared-in-the-compiler) were measured on 2026-12-14, at mp-coro `d74d751`.
+loops. The results below were measured on 2026-12-15, at mp-coro `cf8ac5c`; the rows "before a task was a sender"
+at `d767b9f`, with the runs of the two interleaved. [Variant A, compared in the
+compiler](#variant-a-compared-in-the-compiler) was measured on 2026-12-14, at mp-coro `d74d751`.
 
 ## Results
 
@@ -128,15 +128,16 @@ The `_emulated` benchmarks are built with the same prototype and the language ru
 library and its users pay without the rules (see [Without the language
 rules](adopting.md#without-the-language-rules-what-a-library-pays)):
 
-- **A stop is an exception.** It takes 2543 ns against 24.5 ns at depth 1 (`cancel_bench`), and 81502 ns against 1645
-  ns at depth 64. That is 16 and 28 percent more than a plain exception through the same chain. `stopped_as_optional` of
-  a stopped task takes 1193 ns against 21.2 ns. `when_any` of 16 operations, which stops the losers, takes 21105 ns
-  against 1312 ns (2026-12-15).
+- **A stop is an exception.** It takes 2676 ns against 26.1 ns at depth 1 (`cancel_bench`), and 86008 ns against 1775
+  ns at depth 64: 103 and 48 times as long. That is 15 and 27 percent more than a plain exception through the same
+  chain. `stopped_as_optional` of a stopped task takes 1257 ns against 22.4 ns. `when_any` of 16 operations, which
+  stops the losers, takes 21105 ns against 1312 ns.
 - **Every other exception costs twice as much.** The emulated `unhandled_exception()` rethrows it to tell its own stop
-  from a user's exception. The chain of `context_bench` B that throws at its leaf takes 4019 ns against 1951 ns at depth
-  1, and 108828 ns against 42986 ns at depth 64.
-- **The other paths** are at most 6 percent slower, and the frame sizes are the same. `when_all` of 16 takes 396.9 ns
-  against 377.0 ns (2026-12-15).
+  from a user's exception. The chain of `context_bench` B that throws at its leaf takes 4219 ns against 2084 ns at depth
+  1, and 114099 ns against 46002 ns at depth 64.
+- **The other paths** are within 7 percent, some of them faster in the emulated build, and the frame sizes are the
+  same. A chain completed with a value takes 28.9 ns against 27.1 ns at depth 1 and 1841 ns against 1834 ns at depth
+  64; `when_all` of 16 takes 396.9 ns against 377.0 ns.
 
 ## Variant A, compared in the compiler
 

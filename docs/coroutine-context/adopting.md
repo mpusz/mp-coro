@@ -109,10 +109,10 @@ emulation is not a step towards adoption. It is what every library and its users
 | `return_stopped()`, then leaving the body | the wrapper calls `return_stopped()` and throws an exception that `unhandled_exception()` recognizes | a `catch (...)` in the body is entered by a stop |
 | ill-formed without `return_stopped()` | a task's `await_resume()` throws in a coroutine that does not check `await_stopped()` | the compile error becomes a run-time error |
 
-A stop then costs what an exception costs: about 100 times as much as with the rule for one level, and 50 times for a
+A stop then costs what an exception costs: about 100 times as much as with the rule for one level, and 48 times for a
 chain of 64. Every other exception that leaves a task is rethrown once more per level, which more than doubles its
 cost. `when_any` of 16 operations, which stops the losers, takes 21 µs instead of 1.3 µs. The paths without a stop or an
-exception are within 6 percent of the language build (see [Without the language
+exception are within 7 percent of the language build (see [Without the language
 rules](measurements.md#without-the-language-rules)).
 
 ## Stage 2: coroutines with senders
