@@ -59,6 +59,7 @@ What that gives, for the same logic, a tree of calls in which every call waits f
 | Senders, the whole pipeline visible to the compiler | 0.2 to 1.3 (no frames) | |
 | Senders, type-erased per function | 55 to 76 | |
 | `std::execution::task`, the arena passed with `allocator_arg_t` | 30 to 49 | 22 to 42 |
+| The same, without scheduler affinity (`inline_scheduler`) | | 15 to 36 |
 | A coroutine task with this proposal, the arena as the caller's context | 18 to 20 | 11 to 13 |
 | The same, its frames elided by the compiler (HALO) | 6 to 9 (no allocation) | |
 
@@ -66,8 +67,10 @@ Senders win only while the compiler sees the whole pipeline. Logic split into fu
 has to type-erase its senders, and each then allocates its operation state. Both coroutine task types allocate from the
 same arena in the second column. The proposal does not make the allocation itself cheaper: it brings the arena to every
 frame with nothing written at the calls, where `std::execution::task` needs `allocator_arg_t` at every signature and
-call. What still separates the two task types is the implementation of `std::execution::task` in stdexec, which the
-proposal does not change. A stop costs a coroutine that adopts the proposal what a returned value costs.
+call. What still separates the two task types is not the proposal either. Most of it is scheduler affinity, which
+`std::execution::task` has and `mp_coro::task` does not: without it, `std::execution::task` takes 15 to 16 ns per call
+in trees of 31 calls or more, against 11 to 13. And no compiler elides a frame of `std::execution::task` in stdexec,
+even where it sees the calls. A stop costs a coroutine that adopts the proposal what a returned value costs.
 
 A Clang prototype implements both rules. Every example below has a link to Compiler Explorer.
 

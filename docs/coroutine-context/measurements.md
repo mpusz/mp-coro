@@ -34,21 +34,26 @@ heap or from the same bump arena, which `mp_coro::task` gets as the caller's con
 `allocator_arg_t` with a `polymorphic_allocator`. ns per call, global-heap allocations per tree in parentheses,
 2026-12-15:
 
-| Depth (calls) | plain functions | senders | senders, type-erased | heap: `mp_coro::task` | heap: `std::execution::task` | arena: `mp_coro::task` | arena: `std::execution::task` | `mp_coro::task`, inlinable |
-| ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| 1 (3) | 0.8 | 0.2 | 55.3 (2) | 18.4 (3) | 48.5 (3) | 10.8 | 42.2 | 6.0 |
-| 4 (31) | 1.0 | 0.7 | 67.0 (30) | 19.7 (31) | 30.7 (31) | 11.3 | 22.9 | 7.1 |
-| 8 (511) | 1.4 | 1.3 | 76.3 (510) | 20.1 (511) | 29.8 (511) | 12.8 | 23.1 | 8.4 |
+| Depth (calls) | plain functions | senders | senders, type-erased | heap: `mp_coro::task` | heap: `std::execution::task` | arena: `mp_coro::task` | arena: `std::execution::task` | the same, no affinity | `mp_coro::task`, inlinable |
+| ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 1 (3) | 0.8 | 0.2 | 55.5 (2) | 18.4 (3) | 48.5 (3) | 10.7 | 42.4 | 35.9 | 6.1 |
+| 4 (31) | 1.0 | 0.7 | 66.4 (30) | 19.7 (31) | 31.0 (31) | 11.4 | 22.8 | 16.0 | 7.2 |
+| 8 (511) | 1.4 | 1.3 | 75.8 (510) | 20.3 (511) | 30.0 (511) | 12.9 | 23.1 | 15.5 | 8.4 |
 
 - **Senders whose whole pipeline the compiler sees** cost what plain functions cost: the compiler folds them.
 - **Senders type-erased at every function** (`exec::any_sender`), as a function compiled separately has to return
   them, allocate an operation state per call and take 55 to 76 ns per call.
 - **The arena** saves both task types about 8 ns per call against the global heap. With the same arena,
   `mp_coro::task` takes 11 to 13 ns per call and `std::execution::task` 22 to 42 ns, under `sync_wait`, whose cost
-  shows at depth 1. The proposal changes how the arena reaches the frames, not what an allocation from it costs; the
-  rest of the difference is the implementation of `std::execution::task` in stdexec.
+  (about 21 ns per tree) shows at depth 1. The proposal changes how the arena reaches the frames, not what an
+  allocation from it costs.
+- **Scheduler affinity** is most of the rest. `std::execution::task` resumes on its start scheduler, a type-erased
+  `task_scheduler`, and wraps what it awaits in `affine`; `mp_coro::task` resumes wherever the awaited operation
+  completes. With `inline_scheduler` as its start scheduler, `std::execution::task` takes 15 to 16 ns per call in the
+  larger trees. The last 3 ns are the rest of its implementation in stdexec.
 - **When the compiler sees the calls**, the prototype elides every frame allocation of `mp_coro::task` (HALO) and a
-  call takes 6 to 9 ns. What remains is the coroutine's resumption, which the compiler does not fold.
+  call takes 6 to 9 ns. What remains is the coroutine's resumption, which the compiler does not fold. Neither the
+  prototype nor GCC 15 elides a frame of `std::execution::task`, with or without affinity.
 
 With GCC 15 (the emulation; the same machine), the sender pipeline is not folded (4 to 6 ns), type-erased senders take
 45 to 58 ns, `mp_coro::task` 23 to 24 ns from the heap and 14 to 17 ns from the arena, `std::execution::task` 32 to 48
