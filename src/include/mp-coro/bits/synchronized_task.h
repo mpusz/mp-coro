@@ -26,6 +26,7 @@
 #include <mp-coro/bits/task_promise_storage.h>
 #include <mp-coro/coro_handle.h>
 #include <mp-coro/stop.h>
+#include <mp-coro/task.h>
 #include <mp-coro/trace.h>
 #include <mp-coro/type_traits.h>
 #include <coroutine>
@@ -127,6 +128,65 @@ synchronized_task<Sync, remove_rvalue_reference_t<await_result_t<A>>> make_synch
 {
   TRACE_FUNC();
   return make_synchronized_task_impl<Sync, A>(std::forward<A>(awaitable));
+}
+
+/// A task in a group (or under `sync_await`) without a coroutine of its own: the task's final suspend point tells the
+/// group through the promise's `completion`, and the result stays in the task's promise. Movable until it is started.
+template<typename Sync, typename T>
+  requires requires(Sync s) { s.notify_awaitable_completed(); }
+class [[nodiscard]] connected_task : task_completion {
+  task<T> task_;
+  Sync* sync_ = nullptr;
+
+  [[nodiscard]] typename task<T>::promise_type& promise() const noexcept { return task_.handle_->promise(); }
+
+  static void on_complete(task_completion& c) noexcept
+  {
+    auto& self = static_cast<connected_task&>(c);
+    auto& p = self.promise();
+    // a group (`when_all`, `when_any`) may ask the others to stop
+    if constexpr (requires { self.sync_->on_completion(p); }) self.sync_->on_completion(p);
+    self.sync_->notify_awaitable_completed();
+  }
+
+public:
+  using value_type = T;
+
+  explicit connected_task(task<T>&& t) noexcept : task_completion{&on_complete}, task_(std::move(t)) {}
+
+  void start(Sync& s, inplace_stop_token token = {})
+  {
+    sync_ = &s;
+    auto& p = promise();
+    p.completion = this;  // it does not move once started
+    p.set_stop_token(token);
+    task_.handle_->resume();
+  }
+
+  [[nodiscard]] bool stopped() const noexcept { return promise().stopped(); }
+  [[nodiscard]] bool failed() const noexcept { return promise().has_exception(); }
+  [[nodiscard]] const void* id() const noexcept { return std::addressof(promise()); }
+
+  [[nodiscard]] decltype(auto) get() const&
+  {
+    TRACE_FUNC();
+    return promise().get();
+  }
+
+  [[nodiscard]] decltype(auto) get() const&&
+  {
+    TRACE_FUNC();
+    return std::move(promise()).get();
+  }
+};
+
+// an rvalue task needs no coroutine around it
+template<typename Sync, typename T>
+  requires requires(Sync s) { s.notify_awaitable_completed(); }
+connected_task<Sync, T> make_synchronized_task(task<T>&& t) noexcept
+{
+  TRACE_FUNC();
+  return connected_task<Sync, T>(std::move(t));
 }
 
 }  // namespace mp_coro::detail

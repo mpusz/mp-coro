@@ -44,6 +44,7 @@
 #include <mp-coro/frame_context.h>
 #include <mp-coro/stop.h>
 #include <mp-coro/task.h>
+#include <mp-coro/when_all.h>
 #include <stdexec/execution.hpp>
 #include <atomic>
 #include <cassert>
@@ -94,9 +95,46 @@ struct single_value<std::variant<std::tuple<T, U, Us...>>> {  // several values 
 /// The environment a task gives to the senders it awaits: its own (the stop token and the allocator its frame came
 /// from). The task has no scheduler of its own, so it reports the inline scheduler (`std::execution::task` requires
 /// one to be awaited).
+template<typename... Ts>
+class native_when_all;
+
+template<typename T>
+inline constexpr bool is_value_task = false;
+template<typename T>
+  requires(!std::is_void_v<T>)
+inline constexpr bool is_value_task<task<T>> = true;
+
+// `stdexec::when_all` of at least two tasks with values: what `task_domain` gives to the library's own group
+template<typename Sndr>
+concept when_all_of_tasks = stdexec::__sender_for<Sndr, stdexec::when_all_t> && requires(Sndr&& sndr) {
+  requires decltype(stdexec::__apply(
+    []<typename Tag, typename Data, typename... Children>(Tag, Data&&, Children&&...) {
+      return std::bool_constant<(sizeof...(Children) >= 2) && (... && is_value_task<std::remove_cvref_t<Children>>)>{};
+    },
+    std::forward<Sndr>(sndr)))::value;
+};
+
+/// EXPERIMENT: the domain of the senders a task awaits. Through [exec.connect] and [exec.as.awaitable] p7.2, which
+/// transform a sender with the domain of the environment it starts in, `co_await stdexec::when_all(a, b)` of tasks
+/// awaits the library's `when_all(a, b)`: the operations are started as coroutines, with no receiver between them and
+/// the group. Every other sender is left alone (`default_domain`).
+struct task_domain {
+  template<when_all_of_tasks Sndr, typename Env>
+  [[nodiscard]] auto transform_sender(stdexec::start_t, Sndr&& sndr, const Env&) const
+  {
+    return stdexec::__apply(
+      []<typename Tag, typename Data, typename... Children>(Tag, Data&&, Children&&... children) {
+        return native_when_all<typename std::remove_cvref_t<Children>::value_type...>(
+          std::forward<Children>(children)...);
+      },
+      std::forward<Sndr>(sndr));
+  }
+};
+
 struct awaiting_env : mp_coro::detail::promise_env {
   using promise_env::query;
   [[nodiscard]] stdexec::inline_scheduler query(stdexec::get_start_scheduler_t) const noexcept { return {}; }
+  [[nodiscard]] static task_domain query(stdexec::get_domain_t) noexcept { return {}; }
 };
 
 /// A memory resource that allocates through an allocator that is not a `std::pmr::polymorphic_allocator`. Frames need
@@ -374,10 +412,12 @@ sender_root make_sender_root(task<T> t, root_result<T>& out, frame_context)
 
 }  // namespace detail
 
+/// EXPERIMENT, kept only for comparison (`bench/group_bench.cpp`): the bridge before a task was a sender itself. The
+/// operation state starts a coroutine of its own (`sender_root`) that awaits the task, one more frame per operation.
 template<typename T, typename Rcvr>
-class [[nodiscard]] task_operation {
+class [[nodiscard]] framed_task_operation {
   struct forward_stop {
-    task_operation* self;
+    framed_task_operation* self;
     void operator()() const noexcept { self->forward_stop_request(); }
   };
   using receiver_token = stdexec::stop_token_of_t<stdexec::env_of_t<Rcvr>>;
@@ -395,25 +435,16 @@ class [[nodiscard]] task_operation {
 public:
   using operation_state_concept = stdexec::operation_state_t;
 
-  /// A task created before: only the frame of the root comes from the receiver's allocator.
-  task_operation(task<T>&& t, Rcvr rcvr) :
+  framed_task_operation(task<T>&& t, Rcvr rcvr) :
       rcvr_(std::move(rcvr)),
       frame_resource_(stdexec::get_env(rcvr_)),
       root_(detail::make_sender_root(std::move(t), result_, frame_context{frame_resource_.get()}))
   {
-    init();
+    auto& p = root_.handle().promise();
+    p.complete = &on_complete;
+    p.operation = this;
   }
-  /// A task created here, from the receiver's allocator.
-  template<typename F>
-  task_operation(std::in_place_t, F& factory, Rcvr rcvr) :
-      rcvr_(std::move(rcvr)),
-      frame_resource_(stdexec::get_env(rcvr_)),
-      root_(detail::make_sender_root(std::invoke(factory, frame_context{frame_resource_.get()}), result_,
-                                     frame_context{frame_resource_.get()}))
-  {
-    init();
-  }
-  task_operation(task_operation&&) = delete;
+  framed_task_operation(framed_task_operation&&) = delete;
 
   void start() & noexcept
   {
@@ -423,13 +454,6 @@ public:
   }
 
 private:
-  void init() noexcept
-  {
-    auto& p = root_.handle().promise();
-    p.complete = &on_complete;
-    p.operation = this;
-  }
-
   void forward_stop_request() noexcept
   {
     forwarding_thread_.store(std::this_thread::get_id(), std::memory_order_relaxed);
@@ -441,7 +465,7 @@ private:
 
   static void on_complete(void* op) noexcept
   {
-    auto* self = static_cast<task_operation*>(op);
+    auto* self = static_cast<framed_task_operation*>(op);
     if (self->forwarding_thread_.load(std::memory_order_relaxed) == std::this_thread::get_id())
       self->completion_pending_ = true;
     else
@@ -462,56 +486,76 @@ private:
   }
 };
 
-namespace detail {
-
 template<typename T>
-struct task_completions {
-  using sender_concept = stdexec::sender_t;
-  using completion_signatures =
-    stdexec::completion_signatures<typename set_value_signature<T>::type, stdexec::set_error_t(std::exception_ptr),
-                                   stdexec::set_stopped_t()>;
-};
-
-}  // namespace detail
-
-template<typename T>
-class [[nodiscard]] task_sender : public detail::task_completions<T> {
+class [[nodiscard]] framed_task_sender {
   task<T> task_;
 public:
-  explicit task_sender(task<T>&& t) noexcept : task_(std::move(t)) {}
+  using sender_concept = stdexec::sender_t;
+  using completion_signatures = typename mp_coro::detail::task_completions<T>::type;
+
+  explicit framed_task_sender(task<T>&& t) noexcept : task_(std::move(t)) {}
 
   template<stdexec::receiver Rcvr>
-  [[nodiscard]] task_operation<T, Rcvr> connect(Rcvr rcvr) &&
+  [[nodiscard]] framed_task_operation<T, Rcvr> connect(Rcvr rcvr) &&
   {
-    return task_operation<T, Rcvr>(std::move(task_), std::move(rcvr));
+    return framed_task_operation<T, Rcvr>(std::move(task_), std::move(rcvr));
   }
+};
+
+/// EXPERIMENT, kept only for comparison: a task as a sender through the bridge with one more frame.
+template<typename T>
+[[nodiscard]] framed_task_sender<T> as_framed_sender(task<T>&& t) noexcept
+{
+  return framed_task_sender<T>(std::move(t));
+}
+
+/// A task is a sender: this only names the conversion where it helps to read the code.
+template<typename T>
+[[nodiscard]] task<T> as_sender(task<T>&& t) noexcept
+{
+  return std::move(t);
+}
+
+/// The operation state of the task `factory(frame_context{...})` creates in `connect`, from the receiver's allocator.
+template<typename F, typename Rcvr>
+class [[nodiscard]] factory_task_operation {
+  using value_type = typename std::invoke_result_t<F&, frame_context>::value_type;
+  detail::frame_resource<typename detail::env_allocator<stdexec::env_of_t<Rcvr>>::type> frame_resource_;
+  mp_coro::detail::task_operation<value_type, Rcvr> op_;  // after the resource, which may outlive it
+
+public:
+  using operation_state_concept = stdexec::operation_state_t;
+
+  factory_task_operation(F& factory, Rcvr rcvr) :
+      frame_resource_(stdexec::get_env(rcvr)),
+      op_(std::invoke(factory, frame_context{frame_resource_.get()}), std::move(rcvr))
+  {
+  }
+  factory_task_operation(factory_task_operation&&) = delete;
+
+  void start() & noexcept { op_.start(); }
 };
 
 /// A task created in `connect`, from the receiver's allocator, as a sender.
 template<typename F>
-class [[nodiscard]] task_factory_sender :
-    public detail::task_completions<typename std::invoke_result_t<F&, frame_context>::value_type> {
+class [[nodiscard]] task_factory_sender {
   using value_type = typename std::invoke_result_t<F&, frame_context>::value_type;
   F factory_;
 public:
+  using sender_concept = stdexec::sender_t;
+  using completion_signatures = typename mp_coro::detail::task_completions<value_type>::type;
+
   explicit task_factory_sender(F factory) : factory_(std::move(factory)) {}
 
   template<stdexec::receiver Rcvr>
-  [[nodiscard]] task_operation<value_type, Rcvr> connect(Rcvr rcvr) &&
+  [[nodiscard]] factory_task_operation<F, Rcvr> connect(Rcvr rcvr) &&
   {
-    return task_operation<value_type, Rcvr>(std::in_place, factory_, std::move(rcvr));
+    return factory_task_operation<F, Rcvr>(factory_, std::move(rcvr));
   }
 };
 
-/// A task as a sender (completes with the value, `std::exception_ptr`, or stopped).
-template<typename T>
-[[nodiscard]] task_sender<T> as_sender(task<T>&& t) noexcept
-{
-  return task_sender<T>(std::move(t));
-}
-
-/// As above, for the task `factory(frame_context{...})` creates in `connect`, from the receiver's allocator
-/// (`get_allocator` of its environment; `operator new` if it has none).
+/// The task `factory(frame_context{...})` creates in `connect`, from the receiver's allocator (`get_allocator` of its
+/// environment; `operator new` if it has none), as a sender.
 template<typename F>
   requires std::invocable<F&, frame_context> && specialization_of<std::invoke_result_t<F&, frame_context>, task>
 [[nodiscard]] task_factory_sender<std::decay_t<F>> as_sender(F&& factory)
@@ -519,38 +563,221 @@ template<typename F>
   return task_factory_sender<std::decay_t<F>>(std::forward<F>(factory));
 }
 
-/// A cancellation point as a sender: completes with `set_stopped()` if a stop has been requested through the
-/// receiver's environment (`get_stop_token`), and with `set_value()` otherwise. Usable in a pipeline and awaited in
-/// any coroutine: in one with `return_stopped()` it unwinds it, in one with `unhandled_stopped()` it does what any
-/// stopped sender does there. `stop_if_requested` is the same check as an awaitable of the library.
-struct stop_point_t {
-  using sender_concept = stdexec::sender_t;
-  using completion_signatures = stdexec::completion_signatures<stdexec::set_value_t(), stdexec::set_stopped_t()>;
+namespace detail {
 
-  template<typename Rcvr>
-  struct operation {
-    Rcvr rcvr;
-    void start() & noexcept
-    {
-      if (stdexec::get_stop_token(stdexec::get_env(rcvr)).stop_requested())
-        stdexec::set_stopped(std::move(rcvr));
-      else
-        stdexec::set_value(std::move(rcvr));
-    }
-  };
+/// The receiver of the group's own task when the rewritten group is connected rather than awaited: it gives the
+/// tuple of values to the original receiver as separate values, as `stdexec::when_all` does.
+template<typename Rcvr>
+struct spreading_receiver {
+  using receiver_concept = stdexec::receiver_t;
+  Rcvr rcvr;
+
+  template<typename Tuple>
+  void set_value(Tuple&& values) && noexcept
+  {
+    std::apply([&](auto&&... vs) { stdexec::set_value(std::move(rcvr), std::forward<decltype(vs)>(vs)...); },
+               std::forward<Tuple>(values));
+  }
+  void set_error(std::exception_ptr e) && noexcept { stdexec::set_error(std::move(rcvr), std::move(e)); }
+  void set_stopped() && noexcept { stdexec::set_stopped(std::move(rcvr)); }
+  [[nodiscard]] decltype(auto) get_env() const noexcept { return stdexec::get_env(rcvr); }
+};
+
+template<typename... Ts>
+task<std::tuple<Ts...>> awaits_the_group(std::tuple<task<Ts>...> tasks, frame_context)
+{
+  co_return co_await std::apply([](auto&&... t) { return mp_coro::when_all(std::move(t)...); }, std::move(tasks));
+}
+
+/// `stdexec::when_all(a, b...)` of tasks, as `task_domain` gives it. Awaited in a coroutine, its `as_awaitable`
+/// gives the library's `when_all(a, b...)`. Connected to a receiver (a group inside a pipeline that runs in a task),
+/// it starts a task that awaits that group: one frame for the whole group.
+template<typename... Ts>
+class [[nodiscard]] native_when_all {
+  std::tuple<task<Ts>...> tasks_;
+public:
+  using sender_concept = stdexec::sender_t;
+  using completion_signatures =
+    stdexec::completion_signatures<stdexec::set_value_t(Ts...), stdexec::set_error_t(std::exception_ptr),
+                                   stdexec::set_stopped_t()>;
+
+  using as_awaitable_reports_stops = void;  // the library's group reports a stop through `await_stopped()`
+
+  explicit native_when_all(task<Ts>&&... tasks) noexcept : tasks_(std::move(tasks)...) {}
+
+  template<typename Promise>
+  [[nodiscard]] auto as_awaitable(Promise&) &&
+  {
+    return std::apply([](auto&&... t) { return mp_coro::when_all(std::move(t)...); }, std::move(tasks_));
+  }
 
   template<stdexec::receiver Rcvr>
-  [[nodiscard]] operation<Rcvr> connect(Rcvr rcvr) const noexcept(std::is_nothrow_move_constructible_v<Rcvr>)
+  [[nodiscard]] auto connect(Rcvr rcvr) &&
   {
-    return {std::move(rcvr)};
+    // EXPERIMENT: the group's frame comes from `operator new`, not from the receiver's allocator
+    return stdexec::connect(awaits_the_group(std::move(tasks_), frame_context{}),
+                            spreading_receiver<Rcvr>{std::move(rcvr)});
   }
 };
 
-inline constexpr stop_point_t stop_point{};
+}  // namespace detail
 
 }  // namespace mp_coro::experimental
 
 namespace mp_coro::detail {
+
+// A task as a sender (declared in `mp-coro/task.h`).
+template<typename T>
+struct task_completions {
+  using type = stdexec::completion_signatures<typename experimental::detail::set_value_signature<T>::type,
+                                              stdexec::set_error_t(std::exception_ptr), stdexec::set_stopped_t()>;
+};
+
+/// The operation state of a connected task: the task and the receiver, and nothing else unless the receiver's stop
+/// token has another type than the task's. The task's final suspend point calls `on_complete`, which completes the
+/// receiver with what the promise holds: a value, `std::exception_ptr`, or stopped.
+template<typename T, typename Rcvr>
+class [[nodiscard]] task_operation : task_completion {
+  using receiver_token = stdexec::stop_token_of_t<stdexec::env_of_t<Rcvr>>;
+  // the receiver's token is the task's own type: the task reads it directly
+  static constexpr bool shares_token = std::same_as<receiver_token, inplace_stop_token>;
+  // another stoppable token: forwarded through a source of the task's type
+  static constexpr bool forwards_token = !shares_token && !stdexec::unstoppable_token<receiver_token>;
+
+  struct forward_stop {
+    task_operation* self;
+    void operator()() const noexcept { self->forward_stop_request(); }
+  };
+  struct forwarding {
+    inplace_stop_source source;
+    std::atomic<std::thread::id> forwarding_thread{};
+    bool completion_pending = false;
+    // declared last, so destroyed first: its destructor waits for a forwarding running on another thread
+    std::optional<stdexec::stop_callback_for_t<receiver_token, forward_stop>> on_receiver_stop;
+  };
+  struct no_forwarding {};
+
+  Rcvr rcvr_;
+  task<T> task_;
+  [[no_unique_address]] std::conditional_t<forwards_token, forwarding, no_forwarding> forwarding_;
+
+  [[nodiscard]] typename task<T>::promise_type& promise() const noexcept { return task_.handle_->promise(); }
+
+public:
+  using operation_state_concept = stdexec::operation_state_t;
+
+  task_operation(task<T>&& t, Rcvr rcvr) noexcept(std::is_nothrow_move_constructible_v<Rcvr>) :
+      task_completion{&on_complete}, rcvr_(std::move(rcvr)), task_(std::move(t))
+  {
+    promise().completion = this;
+  }
+  task_operation(task_operation&&) = delete;
+
+  void start() & noexcept
+  {
+    if constexpr (shares_token)
+      promise().set_stop_token(stdexec::get_stop_token(stdexec::get_env(rcvr_)));
+    else if constexpr (forwards_token) {
+      auto token = stdexec::get_stop_token(stdexec::get_env(rcvr_));
+      if (token.stop_possible()) {
+        forwarding_.on_receiver_stop.emplace(std::move(token), forward_stop{this});
+        promise().set_stop_token(forwarding_.source.get_token());
+      }
+    }
+    task_.handle_->resume();  // may complete, and destroy `*this`, before returning
+  }
+
+private:
+  void forward_stop_request() noexcept
+  {
+    forwarding_.forwarding_thread.store(std::this_thread::get_id(), std::memory_order_relaxed);
+    forwarding_.source.request_stop();
+    forwarding_.forwarding_thread.store(std::thread::id{}, std::memory_order_relaxed);
+    // a completion from inside `request_stop()` is delivered only now: the source must not be destroyed inside it
+    if (forwarding_.completion_pending) complete();
+  }
+
+  static void on_complete(task_completion& c) noexcept
+  {
+    auto& self = static_cast<task_operation&>(c);
+    if constexpr (forwards_token) {
+      if (self.forwarding_.forwarding_thread.load(std::memory_order_relaxed) == std::this_thread::get_id()) {
+        self.forwarding_.completion_pending = true;
+        return;
+      }
+    }
+    self.complete();
+  }
+
+  void complete() noexcept
+  {
+    if constexpr (forwards_token) forwarding_.on_receiver_stop.reset();
+    auto& p = promise();
+    if (p.stopped())
+      stdexec::set_stopped(std::move(rcvr_));
+    else if (p.has_exception())
+      stdexec::set_error(std::move(rcvr_), p.exception());
+    else if constexpr (std::is_void_v<T>)
+      stdexec::set_value(std::move(rcvr_));
+    else
+      stdexec::set_value(std::move(rcvr_), std::move(p).get());
+  }
+};
+
+// The sender interface of `stop_if_requested` (declared in `mp-coro/stop.h`).
+struct sender_tag : stdexec::sender_t {};
+
+template<typename Self>
+struct stop_if_requested_completions {
+  using type = stdexec::completion_signatures<stdexec::set_value_t(), stdexec::set_stopped_t()>;
+};
+
+template<typename Rcvr>
+struct stop_if_requested_operation {
+  Rcvr rcvr;
+  void start() & noexcept
+  {
+    if (stdexec::get_stop_token(stdexec::get_env(rcvr)).stop_requested())
+      stdexec::set_stopped(std::move(rcvr));
+    else
+      stdexec::set_value(std::move(rcvr));
+  }
+};
+
+/// `stop_if_requested` awaited in a coroutine of another type, through its `as_awaitable` member: the stop token of
+/// the awaiting promise's environment, read once. Without a stop the coroutine goes on without suspending. With one, a
+/// promise that has only `unhandled_stopped()` (as in C++26) is told so and the coroutine is never resumed.
+template<typename Promise>
+struct stop_if_requested_awaiter {
+  bool stop;
+  explicit stop_if_requested_awaiter(Promise& promise) noexcept :
+      stop(stdexec::get_stop_token(stdexec::get_env(promise)).stop_requested())
+  {
+  }
+  [[nodiscard]] bool await_ready() const noexcept { return !stop; }
+  [[nodiscard]] std::coroutine_handle<> await_suspend(std::coroutine_handle<Promise> h) const noexcept
+  {
+    return h.promise().unhandled_stopped();
+  }
+  static constexpr void await_resume() noexcept {}
+};
+
+#if MP_CORO_LANG_AWAIT_STOPPED
+// a promise with `return_stopped()`: the coroutine never suspends, and a stop unwinds it by the language rule
+template<typename Promise>
+  requires requires(Promise& p) { p.return_stopped(); }
+struct stop_if_requested_awaiter<Promise> {
+  bool stop;
+  explicit stop_if_requested_awaiter(Promise& promise) noexcept :
+      stop(stdexec::get_stop_token(stdexec::get_env(promise)).stop_requested())
+  {
+  }
+  static constexpr bool await_ready() noexcept { return true; }
+  static constexpr void await_suspend(std::coroutine_handle<>) noexcept {}
+  [[nodiscard]] bool await_stopped() const noexcept { return stop; }
+  static constexpr void await_resume() noexcept {}
+};
+#endif
 
 /// stdexec's query for the stop token, when it is not the one of `mp-coro/env.h`: the environment of the library's
 /// promises answers it.
@@ -572,12 +799,31 @@ struct env_stop_token<Env> {
   [[nodiscard]] static constexpr auto get(const Env& env) noexcept { return stdexec::get_stop_token(env); }
 };
 
+/// A sender whose `as_awaitable` member gives an awaitable that reports a stop by the proposed protocol
+/// (`await_stopped()`), so that a promise with `return_stopped()` may use it. A sender of another library may call
+/// `unhandled_stopped()` from that member (`stdexec::task` does, and requires it), so the member is used only when
+/// the sender says so.
+template<typename S>
+concept stops_by_return_stopped = requires { typename std::remove_cvref_t<S>::as_awaitable_reports_stops; };
+
+template<typename S, typename Env>
+using transformed_sender_t = decltype(stdexec::transform_sender(std::declval<S>(), std::declval<const Env&>()));
+
 /// Found by argument-dependent lookup from `stop_promise::await_transform`: a sender awaited in any of the library's
-/// coroutine types.
+/// coroutine types, as [exec.as.awaitable] p7 awaits it, with the proposed branch for `return_stopped()` last. A task
+/// is a sender too, but it is awaited through its own awaiter.
 template<experimental::explicit_sender S, typename P>
-[[nodiscard]] experimental::sender_awaiter<S> await_transform_hook(S&& s, P& promise)
+  requires(!specialization_of<std::remove_cvref_t<S>, task>)
+[[nodiscard]] decltype(auto) await_transform_hook(S&& s, P& promise)
 {
-  return experimental::sender_awaiter<S>(std::forward<S>(s), promise.get_env());
+  using env = experimental::detail::awaiting_env;
+  if constexpr (stops_by_return_stopped<S>)
+    return std::forward<S>(s).as_awaitable(promise);  // p7.1
+  else if constexpr (stops_by_return_stopped<transformed_sender_t<S, env>>)
+    // p7.2: a sender that the domain of the awaiting environment gives an awaitable for (`task_domain`)
+    return stdexec::transform_sender(std::forward<S>(s), env{promise.get_env()}).as_awaitable(promise);
+  else
+    return experimental::sender_awaiter<S>(std::forward<S>(s), promise.get_env());
 }
 
 }  // namespace mp_coro::detail

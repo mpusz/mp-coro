@@ -36,6 +36,28 @@
 
 namespace mp_coro {
 
+namespace detail {
+
+// A task as a sender, declared here and defined in `mp-coro/experimental/stdexec.h`, the only header that depends on
+// an implementation of std::execution. Without that header these stay incomplete, and a task is only an awaitable.
+template<typename T>
+struct task_completions;
+
+template<typename T, typename Rcvr>
+class task_operation;
+
+template<typename Sync, typename T>
+  requires requires(Sync s) { s.notify_awaitable_completed(); }
+class connected_task;
+
+/// Who is told that a task completed when no coroutine awaits it: the operation state of a task connected as a
+/// sender. It is called from the task's final suspend point, so a connected task needs no frame of its own.
+struct task_completion {
+  void (*complete)(task_completion&) noexcept;
+};
+
+}  // namespace detail
+
 template<typename T = void>
 class [[nodiscard]] task {
 public:
@@ -47,6 +69,7 @@ public:
       frame_context_promise,
       detail::stop_promise {
     std::coroutine_handle<> continuation = std::noop_coroutine();
+    detail::task_completion* completion = nullptr;  // instead of `continuation`, when the task is connected
 
     template<typename... Args>
     explicit promise_type(const Args&... args) noexcept : frame_context_promise(args...)
@@ -78,7 +101,12 @@ public:
         std::coroutine_handle<> await_suspend(std::coroutine_handle<promise_type> this_coro) noexcept
         {
           TRACE_FUNC();
-          return this_coro.promise().continuation;
+          promise_type& p = this_coro.promise();
+          if (p.completion) {
+            p.completion->complete(*p.completion);  // may destroy this frame: nothing touches it afterwards
+            return std::noop_coroutine();
+          }
+          return p.continuation;
         }
       };
       TRACE_FUNC();
@@ -91,6 +119,22 @@ public:
       return task{*this};
     }
   };
+
+  // A task is also a sender, with `mp-coro/experimental/stdexec.h`: `connect` gives an operation state that holds the
+  // task and the receiver and is told of the completion by the final suspend point, with no other frame.
+  using sender_concept = detail::sender_tag;
+
+  template<typename Self, typename... Env>
+  static consteval auto get_completion_signatures() noexcept
+  {
+    return typename detail::task_completions<T>::type{};
+  }
+
+  template<typename Rcvr>
+  [[nodiscard]] detail::task_operation<T, Rcvr> connect(Rcvr rcvr) &&
+  {
+    return detail::task_operation<T, Rcvr>(std::move(*this), std::move(rcvr));
+  }
 
   /// For a root that drives the awaiter itself, with no awaiting coroutine to read the stop token from. An awaiting
   /// coroutine's environment, if it has one, replaces it.
@@ -154,6 +198,13 @@ private:
       return handle.promise().get();
     }
   };
+
+  template<typename, typename>
+  friend class detail::task_operation;
+
+  template<typename Sync, typename U>
+    requires requires(Sync s) { s.notify_awaitable_completed(); }
+  friend class detail::connected_task;
 
   coro_handle<promise_type> handle_;
   explicit task(promise_type& promise) : handle_(promise) { TRACE_FUNC(); }

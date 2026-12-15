@@ -250,6 +250,49 @@ void mixed()
   CHECK(s && std::get<0>(*s) == 9);
 }
 
+// In a task, `stdexec::when_all` of tasks is the library's group: the domain of the task's environment transforms it
+// ([exec.as.awaitable] p7.2 when it is awaited, [exec.connect] when it is connected inside a pipeline). Anywhere
+// else it is std::execution's group of tasks connected as senders.
+using awaiting_env = mp_coro::experimental::detail::awaiting_env;
+using two_tasks = decltype(stdexec::when_all(std::declval<task<int>>(), std::declval<task<int>>()));
+static_assert(std::same_as<decltype(stdexec::transform_sender(std::declval<two_tasks>(), std::declval<awaiting_env>())),
+                           mp_coro::experimental::detail::native_when_all<int, int>>);
+static_assert(
+  std::same_as<std::remove_cvref_t<decltype(stdexec::transform_sender(std::declval<two_tasks>(), stdexec::env<>{}))>,
+               two_tasks>);
+
+task<int> std_groups_in_a_task(CALLER_CONTEXT)
+{
+  const auto [a, b] = co_await stdexec::when_all(value_of WITH_CONTEXT(1), value_of WITH_CONTEXT(2));  // awaited
+  const int c = co_await (stdexec::when_all(value_of WITH_CONTEXT(3), value_of WITH_CONTEXT(4)) |
+                          stdexec::then([](int x, int y) { return x + y; }));  // connected inside a pipeline
+  co_return a + b + c;
+}
+
+task<int> std_group_with_a_failure(CALLER_CONTEXT)
+{
+  const auto [a, b] = co_await stdexec::when_all(waits_for_stop WITH_CONTEXT(), fails WITH_CONTEXT());
+  co_return a + b;  // never reached
+}
+
+task<int> std_group_with_a_stop(CALLER_CONTEXT)
+{
+  const auto [a, b] = co_await stdexec::when_all(waits_for_stop WITH_CONTEXT(), stops_by_itself WITH_CONTEXT());
+  co_return a + b;  // never reached
+}
+
+void std_when_all_in_a_task_is_the_native_group()
+{
+  CHECK(mp_coro::sync_await(std_groups_in_a_task(frame_context{})) == 10);
+  const int before = unwound;
+  CHECK(native(std_group_with_a_failure(frame_context{})) == outcome::error);
+  CHECK(native(std_group_with_a_stop(frame_context{})) == outcome::stopped);
+  CHECK(unwound == before + 2);  // the waiting sibling was stopped and unwound in both
+  mp_coro::inplace_stop_source src;
+  src.request_stop();
+  CHECK(native(std_group_with_a_stop(frame_context{}), src.get_token()) == outcome::stopped);
+}
+
 // ---- the environment of a pipeline: what senders give a task, and what a task gives the senders it awaits ----
 
 class counting_resource : public std::pmr::memory_resource {
@@ -300,7 +343,7 @@ void a_task_takes_the_allocator_and_the_stop_token_of_the_pipeline()
                                       stdexec::prop{stdexec::get_stop_token, src.get_token()}}));
     CHECK(r && std::get<0>(*r) == 7);
   }
-  CHECK(res.allocations == 3);  // the operation's root, the task, its child: every frame from the pipeline's resource
+  CHECK(res.allocations == 2);  // the task and its child, both from the pipeline's resource; the operation needs none
   CHECK(res.live == 0);
 }
 
@@ -321,7 +364,7 @@ void a_task_passes_the_allocator_on_to_the_senders_it_awaits()
                                       stdexec::prop{stdexec::get_stop_token, src.get_token()}}));
     CHECK(r && std::get<0>(*r) == 5);
   }
-  CHECK(res.allocations == 4);  // two operations, each with its root and its task
+  CHECK(res.allocations == 2);  // the task of each of the two operations
   CHECK(res.live == 0);
 }
 
@@ -355,13 +398,13 @@ void any_allocator_of_the_pipeline_allocates_the_frames()
   const auto r =
     stdexec::sync_wait(stdexec::write_env(as_sender([&](frame_context c) -> task<int> {
                                             return [](int* seen, std::atomic<int>* l, frame_context) -> task<int> {
-                                              *seen = l->load();  // the adapter, the root's frame and this one
+                                              *seen = l->load();  // the adapter and this frame
                                               co_return 3;
                                             }(&during, &live, c);
                                           }),
                                           stdexec::prop{stdexec::get_allocator, counting_allocator<std::byte>(&live)}));
   CHECK(r && std::get<0>(*r) == 3);
-  CHECK(during == 3);
+  CHECK(during == 2);
   CHECK(live == 0);
 }
 
@@ -449,8 +492,8 @@ void a_stop_of_the_pipeline_reaches_a_sender_awaited_in_a_task()
   }
 }
 
-// ---- the library's tools against the standard counterparts (docs/coroutine-context/mp-coro.md, "The library's tools
-// against `std::execution`"): the same behavior, or the known difference
+// ---- the library's tools against the standard counterparts (docs/coroutine-context/measurements.md, "The standard
+// adaptors over a task"): the same behavior, or the known difference
 
 task<int> compares_the_stop_tokens(mp_coro::inplace_stop_source* src, CALLER_CONTEXT)
 {
@@ -595,10 +638,10 @@ void let_value_creates_the_task_from_the_pipeline_allocator()
       }),
       standard);
 
-  // the same three frames in both, all from the pipeline's resource: the operation's completion frame (`as_sender(t)`
-  // takes it from the receiver's allocator, which `let_value` passes on), the task, its child
-  CHECK(ours.allocations == 3);
-  CHECK(standard.allocations == 3);
+  // the same two frames in both, from the pipeline's resource: the task and its child (a connected task needs no
+  // frame of its own)
+  CHECK(ours.allocations == 2);
+  CHECK(standard.allocations == 2);
   CHECK(ours.live == 0 && standard.live == 0);
 }
 
@@ -636,35 +679,43 @@ void a_sender_that_cannot_stop_needs_no_stop_hook()
   p.h.destroy();
 }
 
-// The cancellation point as a sender: the same check in a pipeline, in the library's task and in std::execution's.
-task<int> passes_a_stop_point(int* reached, CALLER_CONTEXT)
+// The cancellation point: an awaitable of the library's task, a sender in a pipeline, and in std::execution's task an
+// awaitable again, through its `as_awaitable` member.
+task<int> passes_a_cancellation_point(int* reached, CALLER_CONTEXT)
 {
-  co_await mp_coro::experimental::stop_point;
+  co_await mp_coro::stop_if_requested;
   ++*reached;
   co_return 1;
 }
 
-stdexec::task<int> std_passes_a_stop_point(int* reached)
+stdexec::task<int> std_passes_a_cancellation_point(int* reached)
 {
-  co_await mp_coro::experimental::stop_point;
+  co_await mp_coro::stop_if_requested;
   ++*reached;
   co_return 1;
 }
 
-static_assert(mp_coro::may_stop<mp_coro::experimental::sender_awaiter<mp_coro::experimental::stop_point_t>>);
+static_assert(stdexec::sender<mp_coro::stop_if_requested_t>);
+static_assert(mp_coro::may_stop<mp_coro::experimental::sender_awaiter<mp_coro::stop_if_requested_t>>);
 // A sender is awaitable only through a promise's `await_transform`: in the library's task it may stop only when it
 // may complete with `set_stopped()`. `stdexec::task` reports a stop through `unhandled_stopped()`, as C++26 does, so
 // nothing it awaits may stop in the sense of the proposed rule.
 using task_promise = task<int>::promise_type;
+using std_task_promise = stdexec::task<int>::promise_type;
 static_assert(!mp_coro::may_stop<decltype(stdexec::just(1))>);
 static_assert(!mp_coro::may_stop<decltype(stdexec::just(1)), task_promise>);
 static_assert(mp_coro::may_stop<decltype(stdexec::just_stopped()), task_promise>);
-static_assert(mp_coro::may_stop<mp_coro::experimental::stop_point_t, task_promise>);
-static_assert(!mp_coro::may_stop<decltype(stdexec::just_stopped()), stdexec::task<int>::promise_type>);
+static_assert(mp_coro::may_stop<mp_coro::stop_if_requested_t, task_promise>);
+static_assert(!mp_coro::may_stop<decltype(stdexec::just_stopped()), std_task_promise>);
+// std::execution's task wraps every awaited sender in `affine`. The cancellation point completes where it starts, so
+// `affine` gives it back, and the task awaits it through its `as_awaitable` member: no receiver, no operation state, no
+// scheduling operation, and no suspension without a stop.
+static_assert(std::same_as<decltype(std::declval<std_task_promise&>().await_transform(mp_coro::stop_if_requested)),
+                           mp_coro::detail::stop_if_requested_awaiter<std_task_promise>>);
 
-void stop_point_stops_only_after_a_request()
+void a_cancellation_point_stops_only_after_a_request()
 {
-  using mp_coro::experimental::stop_point;
+  using mp_coro::stop_if_requested;
   const auto with_token = [](auto&& sndr, stdexec::inplace_stop_token token) {
     return stdexec::sync_wait(
       stdexec::write_env(std::forward<decltype(sndr)>(sndr), stdexec::prop{stdexec::get_stop_token, token}));
@@ -672,23 +723,23 @@ void stop_point_stops_only_after_a_request()
   stdexec::inplace_stop_source src;
 
   // in a pipeline
-  CHECK(with_token(stop_point | stdexec::then([] { return 1; }), src.get_token()));
+  CHECK(with_token(stop_if_requested | stdexec::then([] { return 1; }), src.get_token()));
   int reached = 0;
-  CHECK(with_token(as_sender(passes_a_stop_point(&reached, frame_context{})), src.get_token()));
-  CHECK(with_token(std_passes_a_stop_point(&reached), src.get_token()));
+  CHECK(with_token(as_sender(passes_a_cancellation_point(&reached, frame_context{})), src.get_token()));
+  CHECK(with_token(std_passes_a_cancellation_point(&reached), src.get_token()));
   CHECK(reached == 2);
 
   src.request_stop();
-  CHECK(!with_token(stop_point | stdexec::then([] { return 1; }), src.get_token()));
-  CHECK(!with_token(as_sender(passes_a_stop_point(&reached, frame_context{})), src.get_token()));  // unwinds
-  CHECK(!with_token(std_passes_a_stop_point(&reached), src.get_token()));  // `unhandled_stopped()`
+  CHECK(!with_token(stop_if_requested | stdexec::then([] { return 1; }), src.get_token()));
+  CHECK(!with_token(as_sender(passes_a_cancellation_point(&reached, frame_context{})), src.get_token()));  // unwinds
+  CHECK(!with_token(std_passes_a_cancellation_point(&reached), src.get_token()));  // `unhandled_stopped()`
   CHECK(reached == 2);
 
   // the library's root passes its own stop token to the awaited sender
   mp_coro::inplace_stop_source ours;
-  CHECK(mp_coro::sync_await(passes_a_stop_point(&reached, frame_context{}), ours.get_token()) == 1);
+  CHECK(mp_coro::sync_await(passes_a_cancellation_point(&reached, frame_context{}), ours.get_token()) == 1);
   ours.request_stop();
-  CHECK(!mp_coro::sync_await(passes_a_stop_point(&reached, frame_context{}), ours.get_token()));
+  CHECK(!mp_coro::sync_await(passes_a_cancellation_point(&reached, frame_context{}), ours.get_token()));
   CHECK(reached == 3);
 }
 
@@ -705,6 +756,7 @@ int main()
   when_any_a_stop_that_comes_first_wins();
   when_any_a_stop_from_another_thread();
   mixed();
+  std_when_all_in_a_task_is_the_native_group();
   a_task_takes_the_allocator_and_the_stop_token_of_the_pipeline();
   a_task_passes_the_allocator_on_to_the_senders_it_awaits();
   any_allocator_of_the_pipeline_allocates_the_frames();
@@ -716,6 +768,6 @@ int main()
   sync_wait_gives_the_same_result();
   std_spawn_with_a_scope_behaves_the_same();
   let_value_creates_the_task_from_the_pipeline_allocator();
-  stop_point_stops_only_after_a_request();
+  a_cancellation_point_stops_only_after_a_request();
   std::puts("stdexec_interop_test: all passed");
 }

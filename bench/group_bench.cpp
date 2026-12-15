@@ -20,9 +20,15 @@
 // OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 // SOFTWARE.
 
-// The library's `when_all` and `when_any` against std::execution's used through interoperation
-// (`stdexec::when_all` / `exec::when_any` over `as_sender`), for docs/coroutine-context/. Every group runs inside
-// an `mp_coro::task`, so the columns differ only in the group. Reported: ns per group of `n` operations.
+// The library's `when_all` and `when_any` against std::execution's used through interoperation, for
+// docs/coroutine-context/. Every group runs inside an `mp_coro::task`, so the columns differ only in the group:
+//   - native: `mp_coro::when_all` / `mp_coro::when_any`
+//   - over a framed bridge: `stdexec::when_all` / `exec::when_any` over `as_framed_sender`, the bridge before a task
+//     was a sender (one more coroutine frame per operation)
+//   - task as sender (prototype 1): the tasks themselves connected by `stdexec::when_all` / `exec::when_any`
+//   - rewritten to native (prototype 2): `co_await stdexec::when_all(tasks...)`, which the domain of the task's
+//     environment gives to `mp_coro::when_all`
+// Reported: ns per group of `n` operations.
 //   - when_all: `n` operations completing with a value
 //   - when_any: `n - 1` operations suspended until a stop is requested, then one completing with a value: the
 //     group asks the others to stop, and they unwind
@@ -50,7 +56,7 @@
 #endif
 
 using mp_coro::task;
-using mp_coro::experimental::as_sender;
+using mp_coro::experimental::as_framed_sender;
 
 namespace {
 
@@ -108,10 +114,27 @@ template<std::size_t... I>
   co_return sum(co_await mp_coro::when_all(value_of(int{I}, ctx)...));
 }
 
+// the bridge before a task was a sender: one more coroutine frame per operation
 template<std::size_t... I>
-[[gnu::noinline]] task<int> interop_all(std::index_sequence<I...>, mp_coro::frame_context ctx)
+[[gnu::noinline]] task<int> framed_all(std::index_sequence<I...>, mp_coro::frame_context ctx)
 {
-  co_return sum(co_await stdexec::when_all(as_sender(value_of(int{I}, ctx))...));
+  co_return sum(co_await stdexec::when_all(as_framed_sender(value_of(int{I}, ctx))...));
+}
+
+// prototype 1: the tasks connected as senders by `stdexec::when_all`; the domain of the task's environment is
+// switched off, so that the group is std::execution's
+template<std::size_t... I>
+[[gnu::noinline]] task<int> sender_all(std::index_sequence<I...>, mp_coro::frame_context ctx)
+{
+  co_return sum(co_await stdexec::write_env(stdexec::when_all(value_of(int{I}, ctx)...),
+                                            stdexec::prop{stdexec::get_domain, stdexec::default_domain{}}));
+}
+
+// prototype 2: the same expression without `write_env`: the task's domain makes it the library's group
+template<std::size_t... I>
+[[gnu::noinline]] task<int> rewritten_all(std::index_sequence<I...>, mp_coro::frame_context ctx)
+{
+  co_return sum(co_await stdexec::when_all(value_of(int{I}, ctx)...));
 }
 
 template<std::size_t... I>
@@ -129,9 +152,17 @@ template<std::size_t... I>
 }
 
 template<std::size_t... I>
-[[gnu::noinline]] task<int> interop_any(std::index_sequence<I...>, mp_coro::frame_context ctx)
+[[gnu::noinline]] task<int> framed_any(std::index_sequence<I...>, mp_coro::frame_context ctx)
 {
-  co_return co_await exec::when_any((void(I), as_sender(waits_for_stop(ctx)))..., as_sender(value_of(42, ctx)));
+  co_return co_await exec::when_any((void(I), as_framed_sender(waits_for_stop(ctx)))...,
+                                    as_framed_sender(value_of(42, ctx)));
+}
+
+// prototype 1 (`exec::when_any` is not rewritten: C++26 has no `when_any`)
+template<std::size_t... I>
+[[gnu::noinline]] task<int> sender_any(std::index_sequence<I...>, mp_coro::frame_context ctx)
+{
+  co_return co_await exec::when_any((void(I), waits_for_stop(ctx))..., value_of(42, ctx));
 }
 
 template<std::size_t N>
@@ -141,23 +172,30 @@ void run()
   constexpr auto all = std::make_index_sequence<N>{};
   constexpr auto others = std::make_index_sequence<N - 1>{};
   constexpr int expected_sum = static_cast<int>(N * (N - 1) / 2);
+  const auto inline_run = [](task<int> t) { return *bench::run_inline(std::move(t)); };
 
-  CHECK(*bench::run_inline(native_all(all, mp_coro::frame_context{})) == expected_sum);
-  CHECK(*bench::run_inline(interop_all(all, mp_coro::frame_context{})) == expected_sum);
+  CHECK(inline_run(native_all(all, mp_coro::frame_context{})) == expected_sum);
+  CHECK(inline_run(framed_all(all, mp_coro::frame_context{})) == expected_sum);
+  CHECK(inline_run(sender_all(all, mp_coro::frame_context{})) == expected_sum);
+  CHECK(inline_run(rewritten_all(all, mp_coro::frame_context{})) == expected_sum);
   CHECK(std_all(all) == expected_sum);
-  CHECK(*bench::run_inline(native_any(others, mp_coro::frame_context{})) == 42);
-  CHECK(*bench::run_inline(interop_any(others, mp_coro::frame_context{})) == 42);
+  CHECK(inline_run(native_any(others, mp_coro::frame_context{})) == 42);
+  CHECK(inline_run(framed_any(others, mp_coro::frame_context{})) == 42);
+  CHECK(inline_run(sender_any(others, mp_coro::frame_context{})) == 42);
 
-  const double a1 =
-    best_ns_per_run(runs, [&] { sink += *bench::run_inline(native_all(all, mp_coro::frame_context{})); });
-  const double a2 =
-    best_ns_per_run(runs, [&] { sink += *bench::run_inline(interop_all(all, mp_coro::frame_context{})); });
-  const double a3 = best_ns_per_run(runs, [&] { sink += std_all(all); });
-  const double b1 =
-    best_ns_per_run(runs, [&] { sink += *bench::run_inline(native_any(others, mp_coro::frame_context{})); });
-  const double b2 =
-    best_ns_per_run(runs, [&] { sink += *bench::run_inline(interop_any(others, mp_coro::frame_context{})); });
-  std::printf("%5zu | %10.1f ns | %24.1f ns | %18.1f ns | %10.1f ns | %24.1f ns\n", N, a1, a2, a3, b1, b2);
+  const auto measure = [&](auto group) {
+    return best_ns_per_run(runs, [&] { sink += inline_run(group(mp_coro::frame_context{})); });
+  };
+  const double a1 = measure([&](auto c) { return native_all(all, c); });
+  const double a2 = measure([&](auto c) { return framed_all(all, c); });
+  const double a3 = measure([&](auto c) { return sender_all(all, c); });
+  const double a4 = measure([&](auto c) { return rewritten_all(all, c); });
+  const double a5 = best_ns_per_run(runs, [&] { sink += std_all(all); });
+  const double b1 = measure([&](auto c) { return native_any(others, c); });
+  const double b2 = measure([&](auto c) { return framed_any(others, c); });
+  const double b3 = measure([&](auto c) { return sender_any(others, c); });
+  std::printf("%5zu | %9.1f ns | %12.1f ns | %12.1f ns | %12.1f ns | %12.1f ns || %9.1f ns | %12.1f ns | %12.1f ns\n",
+              N, a1, a2, a3, a4, a5, b1, b2, b3);
 }
 
 }  // namespace
@@ -166,8 +204,11 @@ int main()
 {
   std::printf(
     "G. groups: ns per group of n operations, mp_coro::task (%s)\n"
-    "    n | when_all: native | stdexec::when_all over as_sender | std::execution alone | when_any: native | "
-    "exec::when_any over as_sender\n",
+    "      | when_all:                                                                     || when_any:\n"
+    "    n |    native    | over a framed  | task as sender | rewritten to   | std::execution || native    "
+    "  | over a framed  | task as sender\n"
+    "      |              | bridge         | (prototype 1)  | native (pr. 2) | alone          ||           "
+    "  | bridge         | (prototype 1)\n",
     stopped_mode);
   run<2>();
   run<4>();

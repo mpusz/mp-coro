@@ -33,4 +33,6 @@ endif()
 if(TARGET STDEXEC::stdexec)
     add_bench(group_bench mp-coro::mp-coro STDEXEC::stdexec)
     add_bench(interface_bench mp-coro::mp-coro STDEXEC::stdexec)
+    # the same logic as coroutines and as senders: the cost of a frame allocation, and how it is managed
+    add_bench(logic_bench mp-coro::mp-coro STDEXEC::stdexec)
 endif()

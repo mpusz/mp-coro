@@ -377,6 +377,14 @@ static_assert(!mp_coro::may_stop<std::suspend_always>);
 static_assert(mp_coro::may_stop<decltype(mp_coro::when_all(std::suspend_never{}, stopped_now{}))>);
 static_assert(!mp_coro::may_stop<decltype(mp_coro::when_all(never_stops{}, never_stops{}))>);
 static_assert(mp_coro::may_stop<decltype(mp_coro::when_all(std::declval<std::vector<task<void>>&>()))>);
+// A task moved into a group is started without a coroutine around it; any other awaitable gets one.
+static_assert(std::same_as<decltype(mp_coro::detail::make_synchronized_task<mp_coro::detail::when_all_sync>(
+                             std::declval<task<int>>())),
+                           mp_coro::detail::connected_task<mp_coro::detail::when_all_sync, int>>);
+static_assert(
+  mp_coro::specialization_of<
+    decltype(mp_coro::detail::make_synchronized_task<mp_coro::detail::when_all_sync>(std::declval<task<int>&>())),
+    mp_coro::detail::synchronized_task>);
 static_assert(mp_coro::may_stop<decltype(mp_coro::when_all(std::declval<std::vector<task<int>>>()))>);
 static_assert(mp_coro::may_stop<decltype(mp_coro::when_all(std::declval<std::vector<task<int>>&>()))>);
 // the same answers in a coroutine with a promise, after its `await_transform` (in the emulation it wraps an awaiter

@@ -59,9 +59,58 @@
 
 namespace mp_coro {
 
-/// `co_await stop_if_requested;` completes the coroutine as stopped if a stop was requested (a cancellation point).
+namespace detail {
+
+// The sender interface of `stop_if_requested`, declared here and defined in `mp-coro/experimental/stdexec.h`, the
+// only header that depends on an implementation of std::execution. Without that header these stay incomplete, and
+// `stop_if_requested` is only the awaitable of the library's task.
+struct sender_tag;
+
+template<typename Self>
+struct stop_if_requested_completions;
+
+template<typename Rcvr>
+struct stop_if_requested_operation;
+
+template<typename Promise>
+struct stop_if_requested_awaiter;
+
+}  // namespace detail
+
+/// A cancellation point: completes as stopped if a stop was requested, and does nothing otherwise.
+///
+/// `co_await stop_if_requested;` in the library's task reads the task's stop token, and the coroutine never suspends.
+/// With `mp-coro/experimental/stdexec.h` it is also a sender that reads `get_stop_token` from the receiver's
+/// environment and completes with `set_stopped()` or `set_value()`, and in another coroutine type `as_awaitable` gives
+/// the same check without a suspension and without connecting a receiver.
 struct stop_if_requested_t {
   explicit stop_if_requested_t() = default;
+
+  using sender_concept = detail::sender_tag;
+
+  template<typename Self, typename... Env>
+  static consteval auto get_completion_signatures() noexcept
+  {
+    return typename detail::stop_if_requested_completions<Self>::type{};
+  }
+
+  template<typename Rcvr>
+  [[nodiscard]] detail::stop_if_requested_operation<Rcvr> connect(Rcvr rcvr) const
+    noexcept(std::is_nothrow_move_constructible_v<Rcvr>)
+  {
+    return detail::stop_if_requested_operation<Rcvr>{std::move(rcvr)};
+  }
+
+  // It completes on the execution agent that started it, so [exec.affine] needs no scheduling operation: in
+  // `std::execution::task`, whose `await_transform` wraps every sender in `affine`, the member below is still used.
+  [[nodiscard]] constexpr stop_if_requested_t affine() const noexcept { return *this; }
+
+  // [exec.as.awaitable] uses this member before it would connect the sender to a receiver of the awaiting promise
+  template<typename Promise>
+  [[nodiscard]] detail::stop_if_requested_awaiter<Promise> as_awaitable(Promise& promise) const noexcept
+  {
+    return detail::stop_if_requested_awaiter<Promise>(promise);
+  }
 };
 inline constexpr stop_if_requested_t stop_if_requested{};
 
@@ -85,6 +134,7 @@ template<typename A, typename P>
 struct awaited {
   using type = A;
 };
+
 template<typename A, typename P>
   requires(!std::is_void_v<P>) && requires(P& p) { p.await_transform(std::declval<A>()); }
 struct awaited<A, P> {
@@ -97,6 +147,7 @@ template<typename Aw>
 struct unchecked {
   using type = Aw;
 };
+
 template<typename Aw>
   requires requires { typename Aw::checked_awaiter; }
 struct unchecked<Aw> {
@@ -148,6 +199,7 @@ struct promise_env {
   {
     return token;
   }
+
   template<typename Query>
     requires is_allocator_query<Query>
   [[nodiscard]] std::pmr::polymorphic_allocator<std::byte> query(Query) const noexcept
@@ -185,6 +237,19 @@ class stop_promise {
       return aw.await_resume();
     }
   };
+  
+  // the same, for an awaitable that the hook gives (not its awaiter): the awaiter may refer to it, so it is kept here,
+  // in the temporary that lives until the end of the full-expression
+  template<typename A>
+  struct checked_awaitable {
+    A awaitable;
+    stop_promise* p;
+    auto operator co_await() &&
+    {
+      using Aw = decltype(get_awaiter(std::move(awaitable)));
+      return checked<Aw>{get_awaiter(std::move(awaitable)), p};
+    }
+  };
 #endif
 
 public:
@@ -206,8 +271,10 @@ public:
       // another library's awaitables (e.g. senders), through a hook found by argument-dependent lookup
 #if !MP_CORO_LANG_AWAIT_STOPPED
       using Aw = decltype(await_transform_hook(std::forward<A>(a), *this));
-      if constexpr (may_stop<Aw>)
+      if constexpr (may_stop<Aw> && requires(Aw& aw) { aw.await_ready(); })
         return checked<Aw>{await_transform_hook(std::forward<A>(a), *this), this};  // WORKAROUND(no compiler support)
+      else if constexpr (may_stop<Aw>)
+        return checked_awaitable<Aw>{await_transform_hook(std::forward<A>(a), *this), this};  // WORKAROUND(ditto)
       else
 #endif
         return await_transform_hook(std::forward<A>(a), *this);

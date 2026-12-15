@@ -28,9 +28,18 @@
 // Unlike `std::stop_token`, copying a token touches no reference count.
 //
 // When the standard library provides them (`__cpp_lib_senders`), the standard types are used instead.
-// libstdc++ 15 and 16 and libc++ 23 do not provide them yet.
+// libstdc++ 15 and 16 and libc++ 23 do not provide them yet. Otherwise, when stdexec is on the include path, its types
+// are used (`MP_CORO_STDEXEC_STOP_TOKEN` is then 1), so that a task and stdexec's algorithms share one token type and
+// no stop request has to be forwarded between two implementations. Every translation unit of a program must make the
+// same choice: the include path decides it, and `MP_CORO_NO_STDEXEC_STOP_TOKEN` forces this header's own types.
 
 #include <version>
+
+#if !defined(__cpp_lib_senders) && !defined(MP_CORO_NO_STDEXEC_STOP_TOKEN) && __has_include(<stdexec/stop_token.hpp>)
+#define MP_CORO_STDEXEC_STOP_TOKEN 1
+#else
+#define MP_CORO_STDEXEC_STOP_TOKEN 0
+#endif
 
 #if defined(__cpp_lib_senders)
 
@@ -41,6 +50,18 @@ namespace mp_coro {
 using std::inplace_stop_callback;
 using std::inplace_stop_source;
 using std::inplace_stop_token;
+
+}  // namespace mp_coro
+
+#elif MP_CORO_STDEXEC_STOP_TOKEN
+
+#include <stdexec/stop_token.hpp>
+
+namespace mp_coro {
+
+using stdexec::inplace_stop_callback;
+using stdexec::inplace_stop_source;
+using stdexec::inplace_stop_token;
 
 }  // namespace mp_coro
 

@@ -73,6 +73,11 @@ class storage : public storage_base<T> {
 public:
   void set_exception(std::exception_ptr ptr) noexcept { this->result = ptr; }
   [[nodiscard]] bool has_exception() const noexcept { return std::holds_alternative<std::exception_ptr>(this->result); }
+  /// Only when `has_exception()`.
+  [[nodiscard]] std::exception_ptr exception() const noexcept
+  {
+    return *std::get_if<std::exception_ptr>(&this->result);
+  }
 };
 
 }  // namespace mp_coro::detail

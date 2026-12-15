@@ -59,6 +59,19 @@ using std::execution::get_env;
 #include <stop_token>
 #include <type_traits>
 
+#if MP_CORO_STDEXEC_STOP_TOKEN
+
+namespace mp_coro {
+
+// the stop tokens of stdexec (see `mp-coro/inplace_stop_token.h`)
+using stdexec::never_stop_token;
+using stdexec::stop_callback_for_t;
+using stdexec::unstoppable_token;
+
+}  // namespace mp_coro
+
+#else
+
 namespace mp_coro {
 
 /// [stoptoken.never]: a token that can never be stopped.
@@ -97,6 +110,12 @@ using stop_callback_for_t = typename detail::stop_callback_for<Token, CallbackFn
 template<typename Token>
 concept unstoppable_token =
   requires { typename std::bool_constant<Token::stop_possible()>; } && (!Token::stop_possible());
+
+}  // namespace mp_coro
+
+#endif
+
+namespace mp_coro {
 
 namespace detail {
 
