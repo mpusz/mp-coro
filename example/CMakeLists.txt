@@ -46,6 +46,11 @@ if(${projectPrefix}COROUTINE_LANGUAGE_RULES)
     add_example(sleep_for mp-coro::mp-coro)
     add_example(coroutine_context mp-coro::mp-coro Threads::Threads)
 
+    # the scenarios of docs/coroutine-context/user-code.md
+    add_example(router mp-coro::mp-coro)
+    add_example(ranges_transform mp-coro::mp-coro)
+    add_example(virtual_interface mp-coro::mp-coro)
+
     # interoperation with std::execution, when stdexec is available (e.g. `conan ... -o with_stdexec=True`)
     find_package(stdexec CONFIG QUIET)
     if(TARGET STDEXEC::stdexec)

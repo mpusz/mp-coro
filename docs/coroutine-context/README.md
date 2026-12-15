@@ -246,6 +246,8 @@ The examples above use `mp_coro`, a coroutine library that implements the propos
 - [adopting.md](adopting.md): what the author of a coroutine library does to adopt the proposal and what it gains,
   first between coroutines, then with senders, and what a library pays without the language features.
 - [alternatives.md](alternatives.md): the designs set aside, and the comparison with Capy.
+- [user-code.md](user-code.md): the code a user writes for callbacks, lambdas in `<ranges>` and virtual interfaces,
+  against Capy and `std::execution::task`, in answer to [P4506R0] §4.2.
 - [measurements.md](measurements.md): the numbers behind the performance statements.
 - [building.md](building.md): the examples on Compiler Explorer, the Clang prototype, building, and the files.
 
