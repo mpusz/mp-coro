@@ -21,10 +21,10 @@
 // SOFTWARE.
 
 // A lambda in a <ranges> pipeline: a coroutine starts one task per id and awaits them together. The lambda that makes
-// the tasks is not a coroutine, so a call there cannot rely on the default argument
-// `frame_context = current_coroutine_context()`: written that way it does not compile. Today the context is passed
-// on explicitly, by a capture or by `std::bind_back`. (A proposed rule would let `[=]` capture it; the prototype does
-// not implement that yet.) Needs the language feature.
+// the tasks is not a coroutine. With `[=]` or `[&]` it captures the context of the enclosing coroutine, as it would
+// capture `this`, and the default argument `frame_context = current_coroutine_context()` takes that. With `[]` the
+// call does not compile; there the context is passed on explicitly, by a capture or by `std::bind_back`. Needs the
+// language feature.
 
 #include <mp-coro/frame_context.h>
 #include <mp-coro/sync_await.h>
@@ -53,7 +53,15 @@ using mp_coro::task;
 
 task<int> price(int id, frame_context = current_coroutine_context()) { co_return 10 * id; }
 
-// a capture
+// a capture-default: the lambda captures the context of total_implicit
+task<int> total_implicit(std::span<const int> ids, frame_context = current_coroutine_context())
+{
+  auto prices = co_await mp_coro::when_all(ids | std::views::transform([=](int id) { return price(id); }) |
+                                           std::ranges::to<std::vector>());
+  co_return std::ranges::fold_left(prices, 0, std::plus{});
+}
+
+// an explicit capture
 task<int> total_captured(std::span<const int> ids, frame_context = current_coroutine_context())
 {
   auto prices = co_await mp_coro::when_all(
@@ -99,4 +107,10 @@ int main()
   CHECK(bound && *bound == 100);
   CHECK(b.frames == a.frames);
   std::printf("bind_back: total %d, frames from the arena: %d\n", *bound, b.frames);
+
+  counting_resource c;
+  const auto implicit = mp_coro::sync_await(total_implicit(ids, frame_context{&c}));
+  CHECK(implicit && *implicit == 100);
+  CHECK(c.frames == a.frames);
+  std::printf("[=]:       total %d, frames from the arena: %d\n", *implicit, c.frames);
 }
