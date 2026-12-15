@@ -8,11 +8,11 @@ The examples of these documents run on Compiler Explorer, with the compiler `cla
 "(experimental coroutine context)" in the group "Clang x86-64 (experimental forks)") and the library `mp-coro`, version
 `feature-coroutine-context`. Both are built nightly from the GitHub branches.
 
-- [1-context][ce-1-context] ([source](../../example/compiler-explorer/1-context.cpp)): [Rule
-  1](proposal.md#rule-1-stdcurrent_coroutine_context), every frame from the root's resource.
-- [2-stopped][ce-2-stopped] ([source](../../example/compiler-explorer/2-stopped.cpp)): [Rule
-  2](proposal.md#rule-2-await_stopped-and-return_stopped), a stop that unwinds two levels.
-- [3-protocol][ce-3-protocol] ([source](../../example/compiler-explorer/3-protocol.cpp)): [both rules without a
+- [1-context][ce-1-context] ([source](../../example/compiler-explorer/1-context.cpp)): [The caller's
+  context](proposal.md#the-callers-context-stdcurrent_coroutine_context), every frame from the root's resource.
+- [2-stopped][ce-2-stopped] ([source](../../example/compiler-explorer/2-stopped.cpp)): [The stopped
+  completion](proposal.md#the-stopped-completion-await_stopped-and-return_stopped), a stop that unwinds two levels.
+- [3-protocol][ce-3-protocol] ([source](../../example/compiler-explorer/3-protocol.cpp)): [both features without a
   library](proposal.md#example-the-protocol-without-a-library).
 - [4-error-not-a-coroutine][ce-4-error-not-a-coroutine]
   ([source](../../example/compiler-explorer/4-error-not-a-coroutine.cpp)): a plain function that uses the default
@@ -32,7 +32,7 @@ to an example `make_links.py` makes the links again.
 
 ## The prototype compiler
 
-The rules are implemented in Clang, branch
+The two language features are implemented in Clang, branch
 [`feature/coroutine-context`](https://github.com/mpusz/llvm-project/tree/feature/coroutine-context) of
 `mpusz/llvm-project`. The note `clang/docs/CoroutineContextPrototype.md` there describes the prototype and lists 13
 wording questions it raised (see [Open questions](proposal.md#open-questions)).
@@ -50,8 +50,8 @@ What the Clang prototype does (about 390 lines in Sema plus 33 of diagnostics, 5
   await that may stop.
 - **The diagnostics** for a missing or throwing `return_stopped()`, for an `await_stopped()` that is not convertible to
   `bool`, and for an awaiter of `initial_suspend()` or `final_suspend()` that may stop.
-- **Tests:** Sema lit tests for both rules, a CodeGen test of the stop path, and a PCH round trip that also checks the
-  generated code of both.
+- **Tests:** Sema lit tests for both features, a CodeGen test of the stop path, and a PCH round trip that also checks
+  the generated code of both.
 
 Not done in the prototype: `stopped { }` blocks. A default argument whose own default argument is the builtin works, and
 is tested for the library form, `current_coroutine_context(ctx = __builtin_current_coroutine_context())`. Deeper nesting
@@ -87,8 +87,8 @@ cmake --build --preset conan-coro-context-23-release
 ctest --preset conan-coro-context-23-release
 ```
 
-The configure step must report `MP_CORO_COROUTINE_LANGUAGE_RULES - Success`. Otherwise the examples that use the rules
-are not built. `conan create` builds only the library unless it gets `-c user.mp-coro.build:all=True`.
+The configure step must report `MP_CORO_COROUTINE_LANGUAGE_RULES - Success`. Otherwise the examples that use the
+features are not built. `conan create` builds only the library unless it gets `-c user.mp-coro.build:all=True`.
 
 ### Sanitizers
 
@@ -105,12 +105,12 @@ coroutine frame (`b4c7d6f`).
 - `src/include/mp-coro/env.h`: `get_env`, `get_stop_token`, `never_stop_token`, `stop_callback_for_t` (C++26), until the
   standard library ships them. After that, they are the standard entities.
 - `src/include/mp-coro/sync_await.h`, `when_all.h`, `when_any.h`, `spawn.h`: the algorithms.
-- `src/include/mp-coro/bits/language_support.h`: the macros that select the language rules or the emulation.
+- `src/include/mp-coro/bits/language_support.h`: the macros that select the language features or the emulation.
 - `src/include/mp-coro/experimental/stdexec.h`: senders in a task, a task as a sender (needs stdexec).
 - `example/coroutine_context.cpp`: a checked walk-through of the target form (needs the prototype).
 - `example/stdexec_interop.cpp`: `mp_coro::task` and `std::execution` (needs the prototype and stdexec).
 - `example/compiler-explorer/`: the Compiler Explorer examples, each built and checked as a test.
-- `test/coroutine_context_test.cpp`: both rules, in both modes.
+- `test/coroutine_context_test.cpp`: both features, in both modes.
 - `test/inplace_stop_token_test.cpp`: the stop token.
 - `test/stdexec_interop_test.cpp`: the groups, the pipeline environment, each library tool against its standard
   counterpart, and the cancellation point as a sender (needs stdexec).

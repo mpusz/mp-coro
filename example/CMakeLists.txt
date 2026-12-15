@@ -37,7 +37,7 @@ add_example(generator mp-coro::mp-coro)
 add_example(when_all mp-coro::mp-coro Threads::Threads)
 
 # The examples below are written as proposed: every task coroutine takes its caller's context in a default argument,
-# `frame_context = current_coroutine_context()`. They need a compiler with the language rules.
+# `frame_context = current_coroutine_context()`. They need a compiler with the language features.
 if(${projectPrefix}COROUTINE_LANGUAGE_RULES)
     add_example(async_read_file mp-coro::mp-coro Threads::Threads)
     add_example(run_async mp-coro::mp-coro Threads::Threads)

@@ -1,5 +1,5 @@
 // Ill-formed: a call that uses the default argument where no coroutine encloses it.
-// The context would be lost silently, so the rule makes it a compile error.
+// The context would be lost silently, so the caller's context makes it a compile error.
 #include <mp-coro/frame_context.h>
 #include <mp-coro/task.h>
 

@@ -32,7 +32,7 @@
 // Then: senders awaited in a task, a task as a sender, and `stdexec::when_all` stopping a task. Last, the environment
 // of a pipeline: a task takes its allocator and its stop token from the senders around it and passes them on to the
 // senders it awaits.
-// Needs a compiler with the language rules (the Clang prototype) and stdexec.
+// Needs a compiler with the language features (the Clang prototype) and stdexec.
 
 #include <exec/single_thread_context.hpp>
 #include <mp-coro/experimental/stdexec.h>
@@ -291,7 +291,7 @@ struct waits_until_stopped {
 task<int> pipeline_task(arena& a, exec::single_thread_context& ctx, frame_context = current_coroutine_context())
 {
   trace t("pipeline task");
-  int v = co_await leaf_of_pipeline(a);  // a child task: its frame from the same arena, by the language rule
+  int v = co_await leaf_of_pipeline(a);  // a child task: its frame from the same arena, by the language feature
   // a sender that creates a task in turn: `connect` reads the allocator from this task's environment
   v += co_await as_sender([&](frame_context c) { return leaf_of_pipeline(a, c); });
   co_await stdexec::schedule(ctx.get_scheduler());

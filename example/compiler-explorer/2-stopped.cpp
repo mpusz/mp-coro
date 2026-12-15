@@ -1,4 +1,4 @@
-// Rule 2: an awaiter whose `await_stopped()` returns true after the resumption completes the
+// The stopped completion: an awaiter whose `await_stopped()` returns true after the resumption completes the
 // awaiting coroutine as stopped: `promise.return_stopped()`, then every scope is left (destructors
 // run, no `catch` is entered), then `final_suspend`. Each level above does the same by itself.
 #include <mp-coro/frame_context.h>

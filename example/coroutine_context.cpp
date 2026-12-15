@@ -22,7 +22,7 @@
 
 
 // The caller context and the stopped completion, written the way the proposal would have them written. Needs a
-// compiler with the language rules (the Clang prototype). `mp_coro::current_coroutine_context()` stands for the
+// compiler with the language features (the Clang prototype). `mp_coro::current_coroutine_context()` stands for the
 // proposed `std::current_coroutine_context()`. Every step is checked, so this doubles as a test.
 
 #include <mp-coro/frame_context.h>

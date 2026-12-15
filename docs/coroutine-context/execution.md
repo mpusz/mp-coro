@@ -46,8 +46,8 @@ An addition to [\[exec.as.awaitable\]]: when the awaiting promise has `return_st
 from any other stop. When the promise has no `return_stopped()`, `as_awaitable` is what it is today: `set_stopped()`
 calls the promise's `unhandled_stopped()`, and the coroutine is never resumed. A promise with both gets the new branch.
 The choice is static, so every promise that does not declare `return_stopped()` gets exactly the C++26 behavior. The
-branch must not declare `await_stopped()` for a promise without `return_stopped()`, or with the language rule every such
-promise would need one.
+branch must not declare `await_stopped()` for a promise without `return_stopped()`, or with the language feature every
+such promise would need one.
 
 **A sender that cannot stop costs nothing.** When the sender's completion signatures in the awaiting promise's
 environment have no `set_stopped_t()`, the sender-awaitable's `await_stopped()` is a `static constexpr` `false`, and no
@@ -70,8 +70,8 @@ unwind as stopped, its promise has to opt in, and `return_stopped()` is that opt
 ## `connect` of an awaitable that may stop
 
 An awaitable is a sender through `connect-awaitable` ([\[exec.connect\]]), a coroutine whose promise,
-`connect-awaitable-promise`, has `unhandled_stopped()` but no `return_stopped()`. With the language rule, connecting an
-awaitable whose awaiter may stop would be a hard error in the body of `connect-awaitable`, although the type still
+`connect-awaitable-promise`, has `unhandled_stopped()` but no `return_stopped()`. With the language feature, connecting
+an awaitable whose awaiter may stop would be a hard error in the body of `connect-awaitable`, although the type still
 satisfies `sender`. The promise gets `return_stopped()`, and its `final_suspend()`, which calls `terminate()` today,
 completes the receiver with `set_stopped()` instead. Only a stop reaches that point. Nothing changes for an awaiter that
 does not declare `await_stopped()`.
@@ -128,9 +128,9 @@ destroyed](proposal.md#related-a-destructor-that-throws-while-a-coroutine-is-des
 - **A frame from the caller's context** costs what one from `allocator_arg_t` costs, within about a nanosecond per call.
 - **A cancellation point** in `std::execution::task`: 2.9 ns as one object with `as_awaitable` and `affine()`, 201 ns as
   a generic sender, which `affine` also reschedules.
-- **Standard algorithms over coroutines** cost what a coroutine library's own groups cost, when the task type is a sender
-  that needs no frame of its own and shares the stop token type. So a coroutine library needs no second copy of the
-  algorithms (see [Do not duplicate the algorithms](adopting.md#do-not-duplicate-the-algorithms)).
+- **Standard algorithms over coroutines** cost what a coroutine library's own groups cost, when the task type is a
+  sender that needs no frame of its own and shares the stop token type. So a coroutine library needs no second copy of
+  the algorithms (see [Do not duplicate the algorithms](adopting.md#do-not-duplicate-the-algorithms)).
 
 The numbers are in [Measurements](measurements.md).
 

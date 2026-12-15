@@ -38,8 +38,8 @@ its call sites do not change.
 - **The frame allocator reaches every callee, with nothing at the call sites and no thread-local.** It is as fast as
   `allocator_arg_t` and a thread-local slot, within about a nanosecond: 11 to 13 ns per call, against 20 to 32 ns from
   the global heap, with no global allocation in the whole chain.
-- **A dropped context can be a compile error.** A task type that requires the parameter (a `static_assert` in the promise
-  constructor, or the *Mandates* of `frame_context_promise`) rejects a coroutine declared without it ([Compiler
+- **A dropped context can be a compile error.** A task type that requires the parameter (a `static_assert` in the
+  promise constructor, or the *Mandates* of `frame_context_promise`) rejects a coroutine declared without it ([Compiler
   Explorer][ce-6-error-missing-context]), and the language rejects a plain function that uses the default argument.
 - **A stop costs what a returned value costs.** A stop through a chain of 64 coroutines takes 1.8 µs, about the same as
   completing it with a value, and as an `error_code` returned and checked at every level. No level has code for it. An
@@ -62,8 +62,9 @@ them, took 54 to 74 ns.
   root names, without any help from the optimizer. A bump arena reset per request is the cheapest.
 - **Let the compiler elide frames.** A coroutine whose frame is created, awaited and destroyed in its caller can be
   allocated in the caller's frame (HALO). The task's awaiter and destructor have to be visible to the compiler, and the
-  handle must not escape. The Clang prototype elides every frame of `mp_coro::task` in a tree of inlinable calls. GCC
-  15 elides none.
+  handle must not escape. Clang, both the prototype and unmodified Clang 22, elides every frame of `mp_coro::task` in a
+  tree of inlinable calls, and no frame of `std::execution::task` in the same tree. GCC 15 elides none. So check it
+  with the task type and the compilers that matter: count the allocations of an inlinable tree of calls.
 - **Allocate only where a frame lives on.** A coroutine that is spawned or returned outlives its caller and cannot be
   elided. That is where the context matters most.
 
@@ -96,24 +97,27 @@ cases. For the task type they mean: a coroutine of another type creates a task w
 and a task creates a coroutine of another type through that type's own channel, for example `allocator_arg_t` with an
 allocator built from its context's resource.
 
-### Without the language rules: what a library pays
+### Without the language features: what a library pays
 
-A library can get the same behavior without the language rules, and `mp_coro` does: with the macros
+A library can get the same behavior without the language features, and `mp_coro` does: with the macros
 `MP_CORO_LANG_COROUTINE_CONTEXT` and `MP_CORO_LANG_AWAIT_STOPPED` set to `0` it emulates both on any C++23 compiler. The
-emulation is not a step towards adoption. It is what every library and its users pay if the rules are not accepted:
+emulation is not a step towards adoption. It is what every library and its users pay if the features are not accepted:
 
-| Language rule | What a library does without it | What is lost |
+| Language feature | What a library does without it | What is lost |
 | --- | --- | --- |
 | `std::current_coroutine_context()` in a default argument | `f(x, co_await current_context)` at every call | clean call sites; a plain function that drops the context compiles |
 | the check of `await_stopped()` after every resumption | the promise's `await_transform` wraps every awaiter that may stop and checks in `await_resume()` | only awaits through the library's own promises are checked |
 | `return_stopped()`, then leaving the body | the wrapper calls `return_stopped()` and throws an exception that `unhandled_exception()` recognizes | a `catch (...)` in the body is entered by a stop |
 | ill-formed without `return_stopped()` | a task's `await_resume()` throws in a coroutine that does not check `await_stopped()` | the compile error becomes a run-time error |
 
-A stop then costs what an exception costs: about 100 times as much as with the rule for one level, and 48 times for a
-chain of 64. Every other exception that leaves a task is rethrown once more per level, which more than doubles its
-cost. `when_any` of 16 operations, which stops the losers, takes 21 µs instead of 1.3 µs. The paths without a stop or an
-exception are within 7 percent of the language build (see [Without the language
-rules](measurements.md#without-the-language-rules)).
+The emulation keeps the semantics of the feature, a body that leaves its scopes itself, and the only way a library can
+make a resumed body leave them is an exception. A stop then costs what an exception costs: about 100 times as much as
+with the feature for one level, and 48 times for a chain of 64. A library that gives the semantics up and ends a stopped
+coroutine from outside with `unhandled_stopped()`, as `std::execution::task` does, needs no exception and is as fast as
+the feature ([measurements](measurements.md#cancellation-allocation-and-the-boundary-with-senders)). Every other
+exception that leaves a task is rethrown once more per level, which more than doubles its cost. `when_any` of 16
+operations, which stops the losers, takes 21 µs instead of 1.3 µs. The paths without a stop or an exception are within 7
+percent of the language build (see [Without the language features](measurements.md#without-the-language-features)).
 
 ## Stage 2: coroutines with senders
 

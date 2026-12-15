@@ -26,7 +26,7 @@
 // observes a cancellation and reports it up:
 //   - exception:   the leaf throws, every level rethrows from its `await_resume` (`exception_ptr` in the promise)
 //   - error_code:  the leaf returns `errc::operation_canceled` as a value and every level checks it and returns it
-//                  (Capy's style: `auto [ec, n] = co_await ...; if (ec) co_return ...;`)
+//                  (`auto [ec, n] = co_await ...; if (ec) co_return ...;`)
 //   - stdexec:     `std::execution::task` (stdexec's `stdexec::task`), the leaf awaits `just_stopped()`, every level
 //                  is completed as stopped through `unhandled_stopped()`; the root is `sync_wait`. Without scheduler
 //                  affinity (`inline_scheduler` as its start scheduler), which `mp_coro::task` does not have either
@@ -113,7 +113,7 @@ int run_throwing(int d)
   }
 }
 
-// ---- error_code as a value (Capy) ----
+// ---- error_code as a value ----
 
 struct io_result {
   std::error_code ec;
@@ -316,7 +316,7 @@ int main()
 
   std::puts("D. cancellation against today's mechanisms: ns per chain, cancelled (completed with a value)");
   std::printf(
-    "depth | exception | error_code (Capy) | std::execution::task (stdexec) | mp_coro::task (%s) | as generated | "
+    "depth | exception | error_code | std::execution::task (stdexec) | mp_coro::task (%s) | as generated | "
     "variant A (rejected)\n",
     stopped_mode);
   for (const int d : depths) {

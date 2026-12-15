@@ -1,4 +1,4 @@
-// mp_coro only (a library choice, not a language rule): a task coroutine without a
+// mp_coro only (a library choice, not a language feature): a task coroutine without a
 // `frame_context` parameter does not compile, so a chain cannot drop the context halfway.
 #include <mp-coro/frame_context.h>
 #include <mp-coro/task.h>

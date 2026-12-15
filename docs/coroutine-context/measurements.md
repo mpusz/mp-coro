@@ -7,7 +7,7 @@ The numbers behind the performance statements of the other pages, measured with 
 | Question | Benchmark |
 | --- | --- |
 | The same logic as coroutines and as senders: what a frame allocation costs, and how far its management gets | `logic_bench` |
-| A stop through a chain: each level resumed and unwound (the rule) or destroyed from outside (`unhandled_stopped()`) | `cancel_bench` |
+| A stop through a chain: each level resumed and unwound (the stopped completion) or destroyed from outside (`unhandled_stopped()`) | `cancel_bench` |
 | The price of cancellation support when no stop happens | `cancel_bench` (in parentheses), `context_bench` C |
 | The frame allocator: the caller context, `allocator_arg_t`, a thread-local | `context_bench` A, and E for the frame sizes |
 | `std::execution`'s groups over coroutines against a coroutine library's own | `group_bench` |
@@ -51,8 +51,11 @@ heap or from the same bump arena, which `mp_coro::task` gets as the caller's con
   call, and `std::execution::task` 14 to 15 ns in the trees of 31 calls or more. In the smallest tree its root,
   `sync_wait`, adds about 21 ns, shared by three calls.
 - **When the compiler sees the calls**, the prototype elides every frame allocation of `mp_coro::task` (HALO) and a
-  call takes 6 to 8 ns. What remains is the coroutine's resumption, which the compiler does not fold. Neither the
-  prototype nor GCC 15 elides a frame of `std::execution::task` here.
+  call takes 6 to 8 ns. What remains is the coroutine's resumption, which the compiler does not fold. HALO is an
+  optimization Clang already had, not part of the proposal: unmodified Clang 22 elides the same frames, at 7 to 10 ns
+  per call. Neither Clang elides a frame of `std::execution::task` (stdexec 0.11) in the same tree, with or without
+  scheduler affinity. Whether a frame can be elided depends on how the task type is written, and we have not analysed
+  what prevents it there.
 
 With GCC 15 (the emulation; the same machine), the sender pipeline is not folded (4 to 5 ns), type-erased senders take
 43 to 56 ns, `mp_coro::task` 23 to 25 ns from the heap and 15 to 18 ns from the arena, `std::execution::task` 27 to 46
@@ -67,16 +70,22 @@ sender pipeline that is fully visible to the compiler, and several times less th
 **A stop through a chain** (`cancel_bench`, ns per chain). Each cell is the chain completed as stopped, and in
 parentheses the same chain completed with a value:
 
-| Depth | exception | `error_code` (Capy) | `std::execution::task` (stdexec) | `mp_coro::task` (language) |
-| ---: | ---: | ---: | ---: | ---: |
-| 1 | 2312 (25.2) | 31.0 (30.2) | 91.1 (93.2) | 25.7 (27.0) |
-| 64 | 66587 (1647) | 1674 (1800) | 1832 (1950) | 1759 (1810) |
+| Depth | exception | `error_code` by hand | `unhandled_stopped()`, coroutine-only | `std::execution::task` (stdexec) | `mp_coro::task` (language) |
+| ---: | ---: | ---: | ---: | ---: | ---: |
+| 1 | 2312 (25.2) | 31.0 (30.2) | 25.0 (24.2) | 91.1 (93.2) | 25.7 (27.0) |
+| 64 | 66587 (1647) | 1674 (1800) | 1700 (1713) | 1832 (1950) | 1759 (1810) |
 
-A stop costs `mp_coro::task` what a completed value costs, and at depth 64 about as much as an `error_code` returned and
-checked at every level. An exception costs 90 times as much at depth 1 and 38 times at depth 64. Per level beyond depth
-1, a stop costs about 28 ns in both task types: `mp_coro::task` resumes each level and unwinds it, and
-`std::execution::task` destroys each frame from outside. Resuming the body costs no more than destroying it. At depth 1
-most of `std::execution::task`'s time is `sync_wait`, and its value path costs the same.
+The coroutine-only `unhandled_stopped()` is the task type of [variant A](alternatives.md#the-frame-hook-variant-a): a
+stopped awaiter calls `unhandled_stopped()` of its parent's promise up to the root, and no coroutine is resumed. Its
+numbers come from a later run of the same benchmark.
+
+Every way but an exception stops a chain for what a completed value costs. Beyond depth 1 each costs 26 to 28 ns per
+level, the cost of allocating, resuming and freeing a frame, whether the frame is resumed and unwinds itself
+(`mp_coro::task`) or is destroyed from outside (`unhandled_stopped()`). The differences between the columns are those of
+the task types, and the value paths show them too. So the stopped completion brings no speed over `unhandled_stopped()`:
+what it brings is the body that runs on a stop, one protocol for every awaiter, and the compiler's check. An exception
+costs 90 times as much at depth 1 and 38 times at depth 64. At depth 1 most of `std::execution::task`'s time is
+`sync_wait`, and its value path costs the same.
 
 **The happy path** (`context_bench` C, ns per call at depth 64, no stop requested, every frame from the global heap):
 32.4 without a cancellation point, 32.2 with `co_await stop_if_requested` in every frame, 32.3 with a live stop token.
@@ -130,11 +139,11 @@ Through the generic bridge the same standard compositions took 39.4, 48.4, 88.4,
 and `spawn` still differ because `sync_wait` runs a `run_loop` and `spawn` needs an async scope. The compiler folds the
 native reads of the stop token into one, so that row has no ratio.
 
-## Without the language rules
+## Without the language features
 
-The `_emulated` benchmarks are built with the same prototype and the language rules switched off. They show what a
-library and its users pay without the rules (see [Without the language
-rules](adopting.md#without-the-language-rules-what-a-library-pays)):
+The `_emulated` benchmarks are built with the same prototype and the language features switched off. They show what a
+library and its users pay without the features (see [Without the language
+features](adopting.md#without-the-language-features-what-a-library-pays)):
 
 - **A stop is an exception.** It takes 2676 ns against 26.1 ns at depth 1 (`cancel_bench`), and 86008 ns against 1775
   ns at depth 64: 103 and 48 times as long. That is 15 and 27 percent more than a plain exception through the same
@@ -165,5 +174,5 @@ Variant A is ahead in every row, by 1 to 10 percent. But the rows compare differ
 commits, and the drift between the two builds is of the same size: the frame-hook branch's own `mp_coro::task` runs
 28.7 ns per call at depth 64 without a stop check, and this branch's 30.6 ns. Speed does not separate the two designs,
 so [the choice](alternatives.md#the-frame-hook-variant-a) rests on what the user can do. Variant A's hook adds 8 bytes
-to every frame. The language rules of this proposal add none: the frame of `mp_coro::task` is the same size in the
+to every frame. The language features of this proposal add none: the frame of `mp_coro::task` is the same size in the
 language and the emulated build.

@@ -1,4 +1,4 @@
-// Rule 1: a default argument `current_coroutine_context()` is evaluated at the call site,
+// The caller's context: a default argument `current_coroutine_context()` is evaluated at the call site,
 // as the calling coroutine's `promise.context()`. Only the root names the memory.
 // (`mp_coro::current_coroutine_context()` stands for the proposed `std::current_coroutine_context()`.)
 #include <mp-coro/frame_context.h>

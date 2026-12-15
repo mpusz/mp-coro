@@ -1,12 +1,18 @@
-# The proposal: the language rules and the library support
+# The proposal: the language features and the library support
 
 Part of [Coroutine context and the stopped completion](README.md).
 
-The rules are implemented in a Clang prototype (see [The prototype compiler](building.md#the-prototype-compiler)). What
-they bring to `std::execution` is in [`std::execution`](execution.md), and what a coroutine library does to adopt them
-in [Adopting the proposal](adopting.md).
+The two features are implemented in a Clang prototype (see [The prototype
+compiler](building.md#the-prototype-compiler)). What they bring to `std::execution` is in
+[`std::execution`](execution.md), and what a coroutine library does to adopt them in [Adopting the
+proposal](adopting.md).
 
-## Rule 1: `std::current_coroutine_context()`
+## The caller's context: `std::current_coroutine_context()`
+
+[P4127R0] shows that in C++ as it is only a parameter (`std::allocator_arg_t`) or ambient state (a thread-local, which
+[P4506R0] proposes) can bring the frame allocator to `operator new`, and documents what each costs. This feature keeps
+the parameter, so nothing is ambient, and the compiler fills it in at the call (see [Why not `allocator_arg_t`, or a
+thread-local](README.md#why-not-allocator_arg_t-or-a-thread-local)).
 
 - **[\[support.coroutine\]]**: like `std::source_location::current()`, in a default argument it is evaluated at the call
   site. There it is `promise.context()` of the coroutine that encloses the call, converted to the parameter's type.
@@ -17,14 +23,14 @@ in [Adopting the proposal](adopting.md).
   callback, a coroutine of another type) passes a context of its own.
 - **[\[dcl.fct.def.coroutine\]]**: the optional promise member `context()`.
 - Nothing else changes. The parameter reaches `operator new` and the promise constructor through today's parameter
-  preview. It is an ordinary parameter, so the rule alters no ABI.
+  preview. It is an ordinary parameter, so the feature alters no ABI.
 - Making the parameter implicit is tempting, but not proposed (see [An implicit context
   parameter](alternatives.md#an-implicit-context-parameter)).
 
-The examples are in [Rule 1: the caller's context](README.md#rule-1-the-callers-context), and the details for the
+The examples are in [The caller's context](README.md#the-callers-context), and the details for the
 wording in [Wording notes](#wording-notes).
 
-## Rule 2: `await_stopped()` and `return_stopped()`
+## The stopped completion: `await_stopped()` and `return_stopped()`
 
 - **[\[expr.await\]]**: an awaiter may declare `bool await_stopped()`. On every path that would call `await_resume()`,
   the generated code first asks `await_stopped()`. When it returns `true`, the coroutine calls the promise's
@@ -33,9 +39,9 @@ wording in [Wording notes](#wording-notes).
   `std::terminate`.
 - An awaiter that cannot stop declares no `await_stopped()`, or a `static constexpr` one that returns `false`. Then no
   check is generated. Every other awaiter may stop.
-- **[\[dcl.fct.def.coroutine\]]**: the optional promise member `return_stopped()`, non-throwing. Awaiting an awaiter that
-  may stop in a coroutine whose promise has no `return_stopped()` is **ill-formed**, for the same reason as a missing
-  context. Such a coroutine awaits through an adaptor that handles the stop and whose awaiter cannot stop (in
+- **[\[dcl.fct.def.coroutine\]]**: the optional promise member `return_stopped()`, non-throwing. Awaiting an awaiter
+  that may stop in a coroutine whose promise has no `return_stopped()` is **ill-formed**, for the same reason as a
+  missing context. Such a coroutine awaits through an adaptor that handles the stop and whose awaiter cannot stop (in
   `mp_coro`, `stopped_as_optional`).
 - The awaiters of `initial_suspend()` and `final_suspend()` must not be able to stop.
 
@@ -49,26 +55,26 @@ There is no new member of `std::coroutine_handle<>` (see [Nothing that compiles 
 meaning](#nothing-that-compiles-today-changes-meaning)). A leaf that holds only a `std::coroutine_handle<>` can signal a
 stop, because it only needs `resume()`.
 
-The examples are in [Rule 2: stopped is a third completion](README.md#rule-2-stopped-is-a-third-completion), and the
+The examples are in [The stopped completion](README.md#the-stopped-completion), and the
 details for the wording in [Wording notes](#wording-notes).
 
 ### Example: the protocol without a library
 
-[Run it on Compiler Explorer][ce-3-protocol] ([source](../../example/compiler-explorer/3-protocol.cpp)). Both rules
+[Run it on Compiler Explorer][ce-3-protocol] ([source](../../example/compiler-explorer/3-protocol.cpp)). Both features
 against the bare language, with no library: a promise with `context()` and `return_stopped()`, a task awaiter and a leaf
 with `await_stopped()`. The prototype spells `std::current_coroutine_context()` as
-`__builtin_current_coroutine_context()`. The members the rules add:
+`__builtin_current_coroutine_context()`. The members the features add:
 
 ```cpp
 struct task {
   struct promise_type {
     // ...
-    my_context context() const { return ctx; }          // Rule 1: what a callee's default argument gets
-    void return_stopped() noexcept { stopped = true; }  // Rule 2: the third completion
+    my_context context() const { return ctx; }          // The caller's context: what a callee's default argument gets
+    void return_stopped() noexcept { stopped = true; }  // The stopped completion: the third completion
     // ...
   };
   // ...
-  bool await_stopped() noexcept { return h.promise().stopped; }  // Rule 2: asked before await_resume()
+  bool await_stopped() noexcept { return h.promise().stopped; }  // The stopped completion: asked before await_resume()
   int await_resume() { return h.promise().value; }
 };
 
@@ -83,16 +89,16 @@ It prints `leaf runs in context 'root'`, then `~leaf` and `~parent`, then `paren
 
 ## The await-time environment: nothing new
 
-The stop token needs no language rule and no new library interface. It uses the protocol of `std::execution`: an awaiter
-reads it from the awaiting coroutine's promise in `await_suspend`, `get_stop_token(get_env(h.promise()))`. An awaiter
-that does not read the environment, or takes a `std::coroutine_handle<>` and so cannot reach the promise, is not
+The stop token needs no language feature and no new library interface. It uses the protocol of `std::execution`: an
+awaiter reads it from the awaiting coroutine's promise in `await_suspend`, `get_stop_token(get_env(h.promise()))`. An
+awaiter that does not read the environment, or takes a `std::coroutine_handle<>` and so cannot reach the promise, is not
 cancelled.
 
 ## Library support
 
-The language rules need no library type: `std::current_coroutine_context()` yields `promise.context()` converted to the
-parameter's type, whatever both are. Two frameworks pass a context to each other only if they agree on its type, though,
-so the proposal needs a vocabulary type, and a few small tools that every framework would otherwise write.
+The language features need no library type: `std::current_coroutine_context()` yields `promise.context()` converted to
+the parameter's type, whatever both are. Two frameworks pass a context to each other only if they agree on its type,
+though, so the proposal needs a vocabulary type, and a few small tools that every framework would otherwise write.
 
 ### `frame_context`
 
@@ -110,7 +116,7 @@ and frees a frame, so a footer is never read by another framework.
 Its constructor would have *Mandates* rather than *Constraints*. When no promise constructor takes the coroutine's
 parameters, [\[dcl.fct.def.coroutine\]] falls back to default-constructing the promise. With a constraint, the compiler
 would therefore report a missing default constructor instead of the missing parameter. Worse, a promise that happens to
-have a default constructor would compile without the context, which is the silent loss the rule exists to prevent.
+have a default constructor would compile without the context, which is the silent loss the feature exists to prevent.
 
 ### A context from an allocator
 
@@ -153,18 +159,19 @@ What is proposed is the conversion as one library facility: an owning object mad
 ### Whether an awaitable may stop
 
 Proposed (name open; `mp_coro::may_stop<A, Promise = void>`). True when the awaiter declares an `await_stopped()` that
-is not a `static constexpr` `false`: the property the compiler computes for the rule that a promise without
-`return_stopped()` cannot await it (see [Rule 2](#rule-2-await_stopped-and-return_stopped)). The compiler computes it
-for `co_await a` in a coroutine with a given promise, after the promise's `await_transform` and the lookup of `operator
-co_await` ([\[expr.await\]]). So the trait takes the promise as well. A sender, for example, is awaitable only through
+is not a `static constexpr` `false`: the property the compiler computes for the requirement that a promise without
+`return_stopped()` cannot await it (see [The stopped
+completion](#the-stopped-completion-await_stopped-and-return_stopped)). The compiler computes it for `co_await a` in a
+coroutine with a given promise, after the promise's `await_transform` and the lookup of `operator co_await`
+([\[expr.await\]]). So the trait takes the promise as well. A sender, for example, is awaitable only through
 `await_transform`: in `mp_coro::task` it may stop when it may complete with `set_stopped()`, and without a promise it is
 not an awaitable at all. With `Promise = void` the awaitable is awaited as it is. Generic code needs the same answer,
 for example to return an `optional` only when an operation may stop. The library computes it from the types and prefers
 a member `operator co_await` to a non-member one. A standard trait would get the answer from the compiler, with the
 overload resolution of [\[expr.await\]]. `std::execution::sends_stopped<Sndr, Env>` cannot give it, because an awaitable
 that is not otherwise a sender is a sender through `connect-awaitable` ([\[exec.connect\]]). Its completion signatures
-always contain `set_stopped_t()` ([\[exec.getcomplsigs\]]), since any awaiter may call `unhandled_stopped()` at run time.
-For such an awaitable `sends_stopped` is therefore always `true`.
+always contain `set_stopped_t()` ([\[exec.getcomplsigs\]]), since any awaiter may call `unhandled_stopped()` at run
+time. For such an awaitable `sends_stopped` is therefore always `true`.
 
 ### A cancellation point
 
@@ -191,8 +198,8 @@ In a coroutine with `unhandled_stopped()`, C++26 can write it as `if ((co_await
 read_env(get_stop_token)).stop_requested()) co_await just_stopped();`. That is two statements at every place, and
 `std::execution::task` reschedules both awaits through `affine`.
 
-The proposed object is cheap in every coroutine, because it is also a sender with two members that [\[exec.as.awaitable\]]
-and [\[exec.affine\]] already look for:
+The proposed object is cheap in every coroutine, because it is also a sender with two members that
+[\[exec.as.awaitable\]] and [\[exec.affine\]] already look for:
 
 - a member `as_awaitable(p)`, which gives an awaiter that reads the stop token of the awaiting promise and does not
   suspend unless a stop has been requested: with `return_stopped()` it reports the stop through `await_stopped()`, and
@@ -225,7 +232,7 @@ What the proposal gains and loses is summarized in [Differences at a glance](REA
   member. `return_` is the prefix of the protocol's `return_value` and `return_void`. A promise with an unrelated
   `context()` is asked for it only where `std::current_coroutine_context()` is evaluated, which no existing code does,
   and a result that does not convert to the parameter's type is diagnosed.
-- No ABI change in the language rules: the frame layout, `std::coroutine_handle` and every existing signature stay. A
+- No ABI change in the language features: the frame layout, `std::coroutine_handle` and every existing signature stay. A
   function that adopts the context parameter changes its own signature, as adding any parameter does. For an
   implementation that has shipped `std::execution::task`, the additions change the layout of its promise (see
   [`std::execution::task` adopts the proposal](execution.md#stdexecutiontask-adopts-the-proposal)).
@@ -238,7 +245,7 @@ What the proposal gains and loses is summarized in [Differences at a glance](REA
 ### Meeting a coroutine type that adopts nothing
 
 Here "an old coroutine" is one of a type whose promise has none of `context()`, `return_stopped()` and `get_env()`, "a
-new coroutine" one of a type that adopts the rules, and "an old awaitable" one whose awaiter reads nothing from the
+new coroutine" one of a type that adopts the features, and "an old awaitable" one whose awaiter reads nothing from the
 awaiting promise. Both old kinds keep working: an old awaitable gives a new coroutine a value or an exception as today,
 and an old coroutine gets the same from an awaiter that cannot stop. Only these cases differ:
 
@@ -264,10 +271,12 @@ Each with the answer we propose.
   exception calls `std::terminate`. A stop is not resumable, and a handler that went on would call `return_value()`
   after `return_stopped()`. The emulation already terminates, because its stop is an exception and a destructor that
   throws during unwinding terminates. The prototype does not yet. The note assumed that a throw from a destructor while
-  a suspended coroutine is destroyed terminates too. It does not, which is a separate defect (see [below](#related-a-destructor-that-throws-while-a-coroutine-is-destroyed)).
+  a suspended coroutine is destroyed terminates too. It does not, which is a separate defect (see
+  [below](#related-a-destructor-that-throws-while-a-coroutine-is-destroyed)).
 - **Whether [`frame_context`](#frame_context) carries other creation-time state.** **Proposed:** no, one
-  `memory_resource*`. A framework that needs more defines its own context type: the rule converts `promise.context()`
-  to the parameter's type, so a richer context can still convert to `frame_context` for coroutines of other libraries.
+  `memory_resource*`. A framework that needs more defines its own context type: `std::current_coroutine_context()`
+  converts `promise.context()` to the parameter's type, so a richer context can still convert to `frame_context` for
+  coroutines of other libraries.
 - **A coroutine that declares both `allocator_arg_t` and a `frame_context` parameter.** **Proposed:** ill-formed for
   the standard promises and for `frame_context_promise`. That can later be relaxed to a rule that one wins, and the
   reverse change would break code.
@@ -289,13 +298,13 @@ above. A draft of the core issue, with the program and the suggested wording, is
 
 ## Later
 
-A `stopped { }` handler block ([D4482R0] placeholder syntax) and asynchronous cleanup (`co_await` in handlers, [P1662R0]'s
-`co_using`). Because the stopped coroutine is resumed, both can run in its own body. Until then a library adaptor covers
-one await at a time (in `mp_coro`, `stopped_as_optional`).
+A `stopped { }` handler block ([D4482R0] placeholder syntax) and asynchronous cleanup (`co_await` in handlers,
+[P1662R0]'s `co_using`). Because the stopped coroutine is resumed, both can run in its own body. Until then a library
+adaptor covers one await at a time (in `mp_coro`, `stopped_as_optional`).
 
 ## Wording notes
 
-**Rule 1.**
+**The caller's context.**
 
 - A call in a lambda inside a coroutine uses no coroutine's context: the lambda is not a coroutine, so a call there that
   uses the default is ill-formed. A lambda that is itself a coroutine uses its own promise.
@@ -327,7 +336,7 @@ one await at a time (in `mp_coro`, `stopped_as_optional`).
   rejects the other two, but in CodeGen (`cannot compile this unresolved coroutine context yet`), not with the
   diagnostic of a use outside a coroutine.
 
-**Rule 2.**
+**The stopped completion.**
 
 - The paths that would call `await_resume()` are three: `await_ready()` returned `true`, `await_suspend()` returned
   `false`, or the coroutine was resumed. `return_stopped()` is called where `return_value()` or `return_void()` would
@@ -354,3 +363,5 @@ one await at a time (in `mp_coro`, `stopped_as_optional`).
 [\[support.coroutine\]]: https://eel.is/c++draft/support.coroutine
 [P1662R0]: https://wg21.link/p1662r0
 [D4482R0]: https://isocpp.org/files/papers/D4482R0.html
+[P4127R0]: https://wg21.link/p4127r0
+[P4506R0]: https://isocpp.org/files/papers/P4506R0.pdf

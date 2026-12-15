@@ -1,4 +1,4 @@
-// Both rules against the bare language, no library: what a framework author writes.
+// Both features against the bare language, no library: what a framework author writes.
 // The prototype spells `std::current_coroutine_context()` as `__builtin_current_coroutine_context()`.
 #include <coroutine>
 #include <cstdio>
@@ -20,8 +20,8 @@ struct task {
     // (in this sketch it is always the last parameter)
     explicit promise_type(const auto&... args) : ctx((args, ...)) {}
 
-    my_context context() const { return ctx; }          // Rule 1: what a callee's default argument gets
-    void return_stopped() noexcept { stopped = true; }  // Rule 2: the third completion
+    my_context context() const { return ctx; }          // The caller's context: what a callee's default argument gets
+    void return_stopped() noexcept { stopped = true; }  // The stopped completion: the third completion
 
     task get_return_object() { return task{std::coroutine_handle<promise_type>::from_promise(*this)}; }
     std::suspend_always initial_suspend() noexcept { return {}; }
@@ -51,7 +51,7 @@ struct task {
     h.promise().continuation = parent;
     return h;
   }
-  bool await_stopped() noexcept { return h.promise().stopped; }  // Rule 2: asked before await_resume()
+  bool await_stopped() noexcept { return h.promise().stopped; }  // The stopped completion: asked before await_resume()
   int await_resume() { return h.promise().value; }
 };
 
