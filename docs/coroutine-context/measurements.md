@@ -29,28 +29,32 @@ compiler](#variant-a-compared-in-the-compiler) was measured on 2026-12-14, at mp
 `logic_bench`: a tree of calls of depth D, in which every call makes two calls, the second with the result of the
 first, and computes on the two results. Every version is written from templates on D with the same structure. The
 senders are `level<D-1>(x) | let_value([](int a) { return level<D-1>(a ^ D) | then(mix); })`, started by a receiver on
-the stack. ns per call, global-heap allocations per tree in parentheses, 2026-12-15:
+the stack. The coroutines are `noinline`, except in the last column. Both task types allocate either from the global
+heap or from the same bump arena, which `mp_coro::task` gets as the caller's context and `std::execution::task` through
+`allocator_arg_t` with a `polymorphic_allocator`. ns per call, global-heap allocations per tree in parentheses,
+2026-12-15:
 
-| Depth (calls) | plain functions | senders | senders, type-erased | `mp_coro::task`, heap | `mp_coro::task`, caller context | `mp_coro::task`, inlinable | `std::execution::task` |
-| ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| 1 (3) | 0.8 | 0.2 | 55.6 (2) | 18.4 (3) | 10.8 | 6.7 | 48.5 (3) |
-| 4 (31) | 1.0 | 0.7 | 66.9 (30) | 19.8 (31) | 11.6 | 7.1 | 30.8 (31) |
-| 8 (511) | 1.4 | 1.3 | 76.3 (510) | 20.3 (511) | 13.0 | 8.5 | 29.8 (511) |
+| Depth (calls) | plain functions | senders | senders, type-erased | heap: `mp_coro::task` | heap: `std::execution::task` | arena: `mp_coro::task` | arena: `std::execution::task` | `mp_coro::task`, inlinable |
+| ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 1 (3) | 0.8 | 0.2 | 55.3 (2) | 18.4 (3) | 48.5 (3) | 10.8 | 42.2 | 6.0 |
+| 4 (31) | 1.0 | 0.7 | 67.0 (30) | 19.7 (31) | 30.7 (31) | 11.3 | 22.9 | 7.1 |
+| 8 (511) | 1.4 | 1.3 | 76.3 (510) | 20.1 (511) | 29.8 (511) | 12.8 | 23.1 | 8.4 |
 
 - **Senders whose whole pipeline the compiler sees** cost what plain functions cost: the compiler folds them.
 - **Senders type-erased at every function** (`exec::any_sender`), as a function compiled separately has to return
-  them, allocate an operation state per call and take 56 to 76 ns per call.
-- **A coroutine** takes 18 to 20 ns per call with its frame from the global heap, and 11 to 13 ns with the frame from
-  the caller's context, with no global allocation. When the compiler sees the calls, the prototype elides every frame
-  allocation (HALO) and a call takes 7 to 9 ns. What remains is the coroutine's resumption, which the compiler does not
-  fold.
-- **`std::execution::task`** takes 30 to 49 ns per call, under `sync_wait`, with its frames from the global heap.
+  them, allocate an operation state per call and take 55 to 76 ns per call.
+- **The arena** saves both task types about 8 ns per call against the global heap. With the same arena,
+  `mp_coro::task` takes 11 to 13 ns per call and `std::execution::task` 22 to 42 ns, under `sync_wait`, whose cost
+  shows at depth 1. The proposal changes how the arena reaches the frames, not what an allocation from it costs; the
+  rest of the difference is the implementation of `std::execution::task` in stdexec.
+- **When the compiler sees the calls**, the prototype elides every frame allocation of `mp_coro::task` (HALO) and a
+  call takes 6 to 9 ns. What remains is the coroutine's resumption, which the compiler does not fold.
 
-With GCC 15 (the emulation; the same machine), the sender pipeline is not folded (4 to 8 ns), type-erased senders take
-43 to 58 ns, a coroutine 23 to 25 ns from the heap and 15 to 17 ns from the caller's context, and GCC elides no frame:
-the inlinable coroutines allocate as the others do.
+With GCC 15 (the emulation; the same machine), the sender pipeline is not folded (4 to 6 ns), type-erased senders take
+45 to 58 ns, `mp_coro::task` 23 to 24 ns from the heap and 14 to 17 ns from the arena, `std::execution::task` 32 to 48
+ns and 25 to 41 ns, and GCC elides no frame: the inlinable coroutines allocate as the others do.
 
-The caller's context removes the frame allocation from the global heap without any help from the optimizer, and HALO
+The caller's context takes the frame allocation off the global heap without any help from the optimizer, and HALO
 removes it entirely where the compiler can see the calls. A coroutine then costs a few nanoseconds per call more than a
 sender pipeline that is fully visible to the compiler, and several times less than one that is not.
 

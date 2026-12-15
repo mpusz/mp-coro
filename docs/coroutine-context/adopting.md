@@ -54,9 +54,9 @@ its call sites do not change.
 
 A frame allocation is the cost of a coroutine that a sender pipeline the compiler sees in full does not pay (see [The
 same logic as coroutines and as senders](measurements.md#the-same-logic-as-coroutines-and-as-senders)). Per call, a
-coroutine took 18 to 20 ns with its frame from the global heap, 11 to 13 ns from the caller's context, and 7 to 9 ns
-where the compiler elided the frame. Senders type-erased per function, as code compiled separately needs them, took 56
-to 76 ns.
+coroutine took 18 to 20 ns with its frame from the global heap, 11 to 13 ns from an arena as the caller's context, and
+6 to 9 ns where the compiler elided the frame. Senders type-erased per function, as code compiled separately needs
+them, took 55 to 76 ns.
 
 - **Give the root an arena or a pool.** With the caller's context, every frame of the chain comes from the resource the
   root names, without any help from the optimizer. A bump arena reset per request is the cheapest.

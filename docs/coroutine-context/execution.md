@@ -62,7 +62,7 @@ semantic requirements of `as_awaitable`. A sender outside the standard library w
 `unhandled_stopped()` until its author updates it, so a promise that adopts `return_stopped()` keeps
 `unhandled_stopped()` as long as such senders exist.[^awaitable-sender]
 
-**Why not `get_await_completion_adaptor`.** P3570R2 added this query ([\[exec.get.await.adapt\]]), with which a sender
+**Why not `get_await_completion_adaptor`.** [P3570R2] added this query ([\[exec.get.await.adapt\]]), with which a sender
 tells `as_awaitable` how it becomes awaitable. An adaptor can turn a stop into a value, as `stopped_as_optional` does,
 but then the sender makes that choice for the awaiting coroutine, and the coroutine sees a value. For the coroutine to
 unwind as stopped, its promise has to opt in, and `return_stopped()` is that opt-in.
@@ -145,7 +145,7 @@ The numbers are in [Measurements](measurements.md).
   virtual call, where `allocator_arg_t` with a concrete allocator can be inlined. `allocator_arg_t` remains, so only the
   code that moves to the context loses this.
 
-[^awaitable-sender]: The exposition-only concept `awaitable-sender`, which requires `unhandled_stopped()`, is defined in [\[exec.coro.util\]] but no longer used: P3941R4 (Scheduler Affinity) rewrote the cases of `as_awaitable` without it, so the concept is used nowhere (reported as cplusplus/draft#9468). This dead definition is independent of this proposal.
+[^awaitable-sender]: The exposition-only concept `awaitable-sender`, which requires `unhandled_stopped()`, is defined in [\[exec.coro.util\]] but no longer used: [P3941R4] (Scheduler Affinity) rewrote the cases of `as_awaitable` without it, so the concept is used nowhere (reported as [cplusplus/draft#9468]). This dead definition is independent of this proposal.
 
 [ce-7-stdexec]: https://godbolt.org/z/resq5r58h
 [\[exec.as.awaitable\]]: https://eel.is/c++draft/exec.as.awaitable
@@ -153,3 +153,6 @@ The numbers are in [Measurements](measurements.md).
 [\[exec.coro.util\]]: https://eel.is/c++draft/exec.coro.util
 [\[exec.get.await.adapt\]]: https://eel.is/c++draft/exec.get.await.adapt
 [\[exec.snd.general\]]: https://eel.is/c++draft/exec.snd.general
+[P3570R2]: https://wg21.link/p3570r2
+[P3941R4]: https://wg21.link/p3941r4
+[cplusplus/draft#9468]: https://github.com/cplusplus/draft/issues/9468

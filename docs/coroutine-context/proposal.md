@@ -289,7 +289,7 @@ above. A draft of the core issue, with the program and the suggested wording, is
 
 ## Later
 
-A `stopped { }` handler block (D4482R0 placeholder syntax) and asynchronous cleanup (`co_await` in handlers, P1662R0's
+A `stopped { }` handler block ([D4482R0] placeholder syntax) and asynchronous cleanup (`co_await` in handlers, [P1662R0]'s
 `co_using`). Because the stopped coroutine is resumed, both can run in its own body. Until then a library adaptor covers
 one await at a time (in `mp_coro`, `stopped_as_optional`).
 
@@ -352,3 +352,5 @@ one await at a time (in `mp_coro`, `stopped_as_optional`).
 [\[expr.await\]]: https://eel.is/c++draft/expr.await
 [\[stmt.return.coroutine\]]: https://eel.is/c++draft/stmt.return.coroutine
 [\[support.coroutine\]]: https://eel.is/c++draft/support.coroutine
+[P1662R0]: https://wg21.link/p1662r0
+[D4482R0]: https://isocpp.org/files/papers/D4482R0.html

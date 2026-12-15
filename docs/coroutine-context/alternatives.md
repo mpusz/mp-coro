@@ -58,8 +58,8 @@ mangling.
 
 Writing `frame_context ctx = std::current_coroutine_context()` in every coroutine is the cost [an implicit
 parameter](#an-implicit-context-parameter) would remove. Reflection looks like a way to remove it without another
-language change, so this section assumes more than any reflection paper offers. C++26 reflection (P2996, P3096) reads
-declarations and cannot change an existing function's declaration. Token injection (P3294) adds new declarations and
+language change, so this section assumes more than any reflection paper offers. C++26 reflection ([P2996], [P3096]) reads
+declarations and cannot change an existing function's declaration. Token injection ([P3294]) adds new declarations and
 does not edit existing ones. Assume instead a metafunction that adds the whole parameter, default argument included, to
 a coroutine declaration before its first use, so that the user writes only:
 
@@ -114,7 +114,7 @@ counting that a new entry in the frame would break the ABI:
 
 - the stopped coroutine cannot handle its own stop (no `stopped { }` block, no `co_await` in a handler). Only a separate
   frame or adaptor above it can;
-- in draft D4471R0, "stopped" is the outcome of one await, and the body of an asynchronous function passes it on as its
+- in draft [D4471R0], "stopped" is the outcome of one await, and the body of an asynchronous function passes it on as its
   own completion. An awaiter that reports a stop under this proposal means the same;
 - the destructors run when the frame is destroyed from outside, by the hook or by the owner, never from the body.
 
@@ -171,7 +171,7 @@ Capy sources read at `cppalliance/capy` `b2c6d83` (2026-12-09).
 | Declaration | `task<T> f(socket&)` | `task<T> f(socket&, frame_context = std::current_coroutine_context())` |
 | Call site | `co_await f(s)` | `co_await f(s)` |
 | Launch | `run_async(ex, token)(f(s))`: the wrapper sets the thread-local slot in its constructor, before `f(s)` is evaluated | `sync_await(f(s, frame_context{&arena}), token)`: the context is an argument |
-| Forgetting the allocator | compiles; the frame silently comes from the default resource (P4506R0 §5) | does not compile: a plain function that drops the context, and, if the task type requires the parameter, a coroutine without it |
+| Forgetting the allocator | compiles; the frame silently comes from the default resource ([P4506R0] §5) | does not compile: a plain function that drops the context, and, if the task type requires the parameter, a coroutine without it |
 | Creating a task outside the launcher (`auto t = f(s);` first) | compiles; wrong allocator, silently | the argument is still required |
 | Seeing a stop | the awaited I/O completes with `error::canceled`; the body checks `ec` and returns, at every level | a cancellation point or a stoppable leaf; the chain unwinds by itself |
 | Handling a stop | `if (ec == cond::canceled) ...` | `co_await stopped_as_optional(...)` (later a `stopped { }` block) |
@@ -191,3 +191,9 @@ Capy's own `early-quitter` example shows that exception-free stopping is wanted,
 extra frame per level and a conversion back to a value. It never resumes a stopped body, so it is [the frame hook
 (variant A)](#the-frame-hook-variant-a) built in a library. Resuming the body and leaving it without an exception is
 what only the language rule can do.
+
+[P2996]: https://wg21.link/p2996
+[P3096]: https://wg21.link/p3096
+[P3294]: https://wg21.link/p3294
+[P4506R0]: https://isocpp.org/files/papers/P4506R0.pdf
+[D4471R0]: https://isocpp.org/files/papers/D4471R0.html

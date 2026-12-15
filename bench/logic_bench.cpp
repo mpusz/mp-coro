@@ -38,7 +38,8 @@
 //     separately returns
 //   - mp_coro::task, every coroutine `noinline`, frames from the global heap or from a bump arena (`frame_context`)
 //   - mp_coro::task, inlinable: the compiler may elide the frame allocations (HALO)
-//   - std::execution::task (stdexec's `stdexec::task`), `noinline`, under `sync_wait`
+//   - std::execution::task (stdexec's `stdexec::task`), `noinline`, under `sync_wait`, frames from the global heap or
+//     from the same bump arena through `allocator_arg_t` (`polymorphic_allocator` as the environment's allocator)
 // Reported: ns per call of `level` (the tree's time divided by its number of calls), and the global-heap allocations
 // per tree in parentheses.
 
@@ -174,6 +175,25 @@ template<int D>
   }
 }
 
+// ---- std::execution::task, frames from the same arena through allocator_arg_t ----
+struct pmr_task_env {
+  using allocator_type = std::pmr::polymorphic_allocator<std::byte>;
+};
+template<typename T>
+using pmr_std_task = stdexec::task<T, pmr_task_env>;
+
+template<int D>
+[[gnu::noinline]] pmr_std_task<int> std_coro_arena(std::allocator_arg_t, pmr_task_env::allocator_type alloc, int x)
+{
+  if constexpr (D == 0)
+    co_return x * 3 + 1;
+  else {
+    const int a = co_await std_coro_arena<D - 1>(std::allocator_arg, alloc, x);
+    const int b = co_await std_coro_arena<D - 1>(std::allocator_arg, alloc, a ^ D);
+    co_return mix(a, b, D);
+  }
+}
+
 // ---- harness ----
 template<typename F>
 double best_ns_per_run(int runs, F&& f)
@@ -243,12 +263,21 @@ void row(arena_resource& arena)
   };
   auto f_inline = [] { sink += *bench::run_inline(coro_inline<D>(input, frame_context{})); };
   auto f_std = [] { sink += std::get<0>(*stdexec::sync_wait(std_coro<D>(input))); };
+  auto f_std_arena = [&arena] {
+    sink += std::get<0>(
+      *stdexec::sync_wait(std_coro_arena<D>(std::allocator_arg, pmr_task_env::allocator_type(&arena), input)));
+    arena.reset();
+  };
 
   CHECK_EQ(run_sender(sender<D>(input)), expected);
   CHECK_EQ(run_sender(erased<D>(input)), expected);
   CHECK_EQ(*bench::run_inline(coro<D>(input, frame_context{})), expected);
   CHECK_EQ(*bench::run_inline(coro_inline<D>(input, frame_context{})), expected);
   CHECK_EQ(std::get<0>(*stdexec::sync_wait(std_coro<D>(input))), expected);
+  CHECK_EQ(std::get<0>(
+             *stdexec::sync_wait(std_coro_arena<D>(std::allocator_arg, pmr_task_env::allocator_type(&arena), input))),
+           expected);
+  arena.reset();
 
   auto cell = [&](auto& f) {
     const long allocs = allocations_per_run(f);
@@ -259,9 +288,10 @@ void row(arena_resource& arena)
   cell(f_sender);
   cell(f_erased);
   cell(f_heap);
-  cell(f_arena);
-  cell(f_inline);
   cell(f_std);
+  cell(f_arena);
+  cell(f_std_arena);
+  cell(f_inline);
   std::puts("");
 }
 
@@ -271,9 +301,8 @@ int main()
   std::printf(
     "L. the same logic as coroutines and as senders: ns per call of `level` (global-heap allocations per tree)\n");
   std::printf(
-    "depth | calls | plain functions    | senders            | senders, erased    | mp_coro::task: heap | arena        "
-    "      "
-    "| inlinable (HALO)   | std::execution::task\n");
+    "depth | calls | plain functions    | senders            | senders, erased    | heap: mp_coro::task "
+    "| std::execution::task | arena: mp_coro::task | std::execution::task | mp_coro::task, HALO\n");
   row<1>(arena);
   row<2>(arena);
   row<4>(arena);

@@ -4,27 +4,33 @@ C++26 standardizes `std::execution`, a model for asynchronous control flow: wher
 and how they are cancelled. Senders do that well. Business logic is another matter: a sequence of steps, branches,
 loops, local variables, and cleanup when a scope ends. In a coroutine those are the statements of the language. In a
 sender pipeline each becomes an algorithm: `let_value` for a step that needs the result of the previous one, and more
-are being proposed for what a coroutine body gets from a pair of braces. P3955R1 ("It's Scopes All the Way Down", Robert
-Leahy, also presented as "Implementing Async RAII" at Meeting C++ 2026) brings scopes, with asynchronous construction
-and destruction of objects, to `std::execution` as senders. Each such algorithm is one more block to think about and to
-write, which makes such code verbose. P2849R0, which P3955R1 cites, says it directly: "It is becoming apparent that all
-the sender/receiver features are language features being implemented in library." A coroutine has the scopes already.
-What it lacks is asynchronous destruction, which a resumed body can get later (see [Later](proposal.md#later)).
+are being proposed for what a coroutine body gets from a pair of braces. [P3955R1] ("It's Scopes All the Way Down",
+Robert Leahy) brings scopes, with asynchronous construction and destruction of objects, to `std::execution` as
+senders. Each such algorithm is one more block to think about and to write, which makes such code verbose and hard to
+reason about. [P2849R0], which [P3955R1] cites, says it directly: "It is becoming apparent that all the sender/receiver
+features are language features being implemented in library." A coroutine has the scopes already. What it lacks is
+asynchronous destruction, which a resumed body can get later (see [Later](proposal.md#later)).
+
+Ian Petersen's [D4482R0] states the same goal: "Today a user has to choose between code that reads well and code with
+senders' cost model and semantics." It reaches it through a programme of steps built on asynchronous functions
+([D4471R0]), whose bodies are senders. This proposal removes the two costs below from the coroutines that C++ already
+has, so that every coroutine library and its users benefit, `std::execution::task` included.
 
 So we would like to write the logic in coroutines and the control flow in senders, and use both in one program. That
-works only if a coroutine costs no more than the same logic written with senders. Today a coroutine has two costs that
-a sender does not:
+works only if a coroutine does not cost much more than the same logic written with senders. How much more is
+acceptable depends on the domain: for most code a few nanoseconds per call are worth the readability, and where every
+nanosecond counts, senders stay the tool. Today a coroutine has two costs that a sender does not:
 
 - **It cannot complete as stopped.** A stop either throws, or ends the coroutine from outside:
-  `unhandled_stopped()` is what P2300R10 calls "a library extension of the coroutine promise interface". Only a promise
+  `unhandled_stopped()` is what [P2300R10] calls "a library extension of the coroutine promise interface". Only a promise
   that has it can await a sender that may stop. After it, the coroutine's body never runs again and its frame is
   destroyed from outside. So there is no place for a later language feature that runs code in the body on a stop, such
-  as a `stopped { }` block (D4482R0) or asynchronous cleanup (P1662R0).
+  as a `stopped { }` block ([D4482R0]) or asynchronous cleanup ([P1662R0]).
 - **Every call allocates a frame.** `promise_type::operator new` runs inside the call `f(args)`, before anyone awaits
   the result. The standard's way to choose its memory is an `std::allocator_arg_t, Alloc` pair in every signature and
-  at every call (`std::generator`, and `std::execution::task` from P3552R3). A call that forgets it compiles, if the
+  at every call (`std::generator`, and `std::execution::task` from [P3552R3]). A call that forgets it compiles, if the
   allocator type is default-constructible, and silently allocates with a default-constructed allocator. The other
-  channel is an ambient thread-local slot (Capy, and P4506R0, which proposes it as
+  channel is an ambient thread-local slot (Capy, and [P4506R0], which proposes it as
   `std::pmr::get_current_frame_allocator()`).
 
 Both are also why coroutine libraries do not work together. Each decides them its own way, so when a coroutine of one
@@ -48,13 +54,20 @@ between coroutines of different libraries, `std::execution::task` included, and 
 What that gives, for the same logic, a tree of calls in which every call waits for one result and computes on it
 ([measurements](measurements.md#the-same-logic-as-coroutines-and-as-senders)), in ns per call:
 
-| Senders, the whole pipeline visible to the compiler | Senders, type-erased per function | `std::execution::task` | A coroutine, frames from the caller's context | A coroutine whose frames the compiler elides (HALO) |
-| ---: | ---: | ---: | ---: | ---: |
-| 0.2 to 1.3 | 56 to 76 | 30 to 49 | 11 to 13 | 7 to 9 |
+| | Frames from the global heap | Frames from one arena |
+| --- | ---: | ---: |
+| Senders, the whole pipeline visible to the compiler | 0.2 to 1.3 (no frames) | |
+| Senders, type-erased per function | 55 to 76 | |
+| `std::execution::task`, the arena passed with `allocator_arg_t` | 30 to 49 | 22 to 42 |
+| A coroutine task with this proposal, the arena as the caller's context | 18 to 20 | 11 to 13 |
+| The same, its frames elided by the compiler (HALO) | 6 to 9 (no allocation) | |
 
 Senders win only while the compiler sees the whole pipeline. Logic split into functions that are compiled separately
-has to type-erase its senders, and each then allocates its operation state. A coroutine that takes its frame from the
-caller's context does not touch the heap, and a stop costs it what a returned value costs.
+has to type-erase its senders, and each then allocates its operation state. Both coroutine task types allocate from the
+same arena in the second column. The proposal does not make the allocation itself cheaper: it brings the arena to every
+frame with nothing written at the calls, where `std::execution::task` needs `allocator_arg_t` at every signature and
+call. What still separates the two task types is the implementation of `std::execution::task` in stdexec, which the
+proposal does not change. A stop costs a coroutine that adopts the proposal what a returned value costs.
 
 A Clang prototype implements both rules. Every example below has a link to Compiler Explorer.
 
@@ -185,7 +198,7 @@ The full rule: [Rule 2](proposal.md#rule-2-await_stopped-and-return_stopped).
 
 | | C++26 | Proposed |
 | --- | --- | --- |
-| [The frame allocator reaches a callee](proposal.md#rule-1-stdcurrent_coroutine_context) | an `allocator_arg_t` parameter on every signature and call site (`std::execution::task`); outside the standard, a thread-local slot (Capy, proposed by P4506R0) | a `frame_context` parameter with the default `std::current_coroutine_context()`; the call sites name nothing |
+| [The frame allocator reaches a callee](proposal.md#rule-1-stdcurrent_coroutine_context) | an `allocator_arg_t` parameter on every signature and call site (`std::execution::task`); outside the standard, a thread-local slot (Capy, proposed by [P4506R0]) | a `frame_context` parameter with the default `std::current_coroutine_context()`; the call sites name nothing |
 | [A call does not pass the context](proposal.md#rule-1-stdcurrent_coroutine_context) | an omitted `allocator_arg_t` silently gives the default allocator | a call that uses the default outside a coroutine is ill-formed; a task type may also require the parameter |
 | [A frame allocation](execution.md#lost) | with `allocator_arg_t` and a concrete allocator, can be inlined | a virtual call if `frame_context` holds a `memory_resource*`; `allocator_arg_t` remains |
 | [A coroutine completes as stopped](proposal.md#rule-2-await_stopped-and-return_stopped) | only through `unhandled_stopped()`; the body never runs again and the frame is destroyed from outside | any coroutine whose promise has `return_stopped()`; the body is resumed and leaves its scopes |
@@ -237,20 +250,20 @@ in a compiler, and real code to discuss.
 
 | Reference | As this document cites it |
 | --- | --- |
-| P2300R10 | `std::execution`, which calls `promise.unhandled_stopped()` "a library extension of the coroutine promise interface" |
-| P3552R3, P3980R1 | `std::execution::task`, with an `std::allocator_arg_t` parameter as its frame allocator channel |
-| P4506R0 | proposes to standardize an ambient thread-local frame allocator slot as `std::pmr::get_current_frame_allocator()` |
-| P3570R2 | added the query `get_await_completion_adaptor` ([\[exec.get.await.adapt\]]) |
-| P3941R4 | Scheduler Affinity, which rewrote the cases of `as_awaitable` |
-| P2849R0 | Kirk Shoop, "async-object - aka async-RAII": "all the sender/receiver features are language features being implemented in library" (§3) |
-| P3955R1 | Robert Leahy, "It's Scopes All the Way Down": scopes, with asynchronous construction and destruction, in `std::execution` |
-| P4089R1 | argues that `Env` in the type fragments task types |
-| D4471R0 | Ian Petersen's draft, as we read it: functions returning `std::execution::function`, which allocate at `connect` and in which "stopped" is the outcome of one await |
-| D4482R0 | the placeholder syntax of a `stopped { }` handler block |
-| P1662R0 | asynchronous cleanup, with `co_using` |
-| P2996, P3096 | C++26 reflection, which reads declarations |
-| P3294 | token injection, which adds new declarations |
-| cplusplus/draft#9468 | the report that the exposition-only concept `awaitable-sender` is used nowhere |
+| [P2300R10] | `std::execution`, which calls `promise.unhandled_stopped()` "a library extension of the coroutine promise interface" |
+| [P3552R3], [P3980R1] | `std::execution::task`, with an `std::allocator_arg_t` parameter as its frame allocator channel |
+| [P4506R0] | proposes to standardize an ambient thread-local frame allocator slot as `std::pmr::get_current_frame_allocator()` |
+| [P3570R2] | added the query `get_await_completion_adaptor` ([\[exec.get.await.adapt\]]) |
+| [P3941R4] | Scheduler Affinity, which rewrote the cases of `as_awaitable` |
+| [P2849R0] | Kirk Shoop, "async-object - aka async-RAII": "all the sender/receiver features are language features being implemented in library" (§3) |
+| [P3955R1] | Robert Leahy, "It's Scopes All the Way Down": scopes, with asynchronous construction and destruction, in `std::execution` |
+| [P4089R1] | argues that `Env` in the type fragments task types |
+| [D4471R0] | Ian Petersen, "Asynchronous Functions: Coroutines That Return `std::execution::function`" (draft), as we read it: functions returning `std::execution::function`, which allocate at `connect` and in which "stopped" is the outcome of one await |
+| [D4482R0] | Ian Petersen, "Direct-Style Asynchronous C++ with the Cost Model of Senders" (draft): the same goal as ours, and the placeholder syntax of a `stopped { }` handler block |
+| [P1662R0] | asynchronous cleanup, with `co_using` |
+| [P2996], [P3096] | C++26 reflection, which reads declarations |
+| [P3294] | token injection, which adds new declarations |
+| [cplusplus/draft#9468] | the report that the exposition-only concept `awaitable-sender` is used nowhere |
 | Capy and Corosio | Vinnie Falco's design, read at `cppalliance/capy` `b2c6d83`, with the `early-quitter` example by Steve Gerbino |
 | stdexec 0.11 | the implementation of `std::execution` the bridge and the examples use (0.11.0 from ConanCenter) |
 | `CoroutineContextPrototype.md` | the note of the Clang prototype, with its 13 wording questions ([building.md](building.md#the-prototype-compiler)) |
@@ -260,3 +273,19 @@ in a compiler, and real code to discuss.
 [ce-4-error-not-a-coroutine]: https://godbolt.org/z/4f7brxacW
 [ce-5-error-no-return-stopped]: https://godbolt.org/z/enx6K6x7r
 [\[exec.get.await.adapt\]]: https://eel.is/c++draft/exec.get.await.adapt
+[P1662R0]: https://wg21.link/p1662r0
+[P2300R10]: https://wg21.link/p2300r10
+[P2849R0]: https://wg21.link/p2849r0
+[P2996]: https://wg21.link/p2996
+[P3096]: https://wg21.link/p3096
+[P3294]: https://wg21.link/p3294
+[P3552R3]: https://wg21.link/p3552r3
+[P3570R2]: https://wg21.link/p3570r2
+[P3941R4]: https://wg21.link/p3941r4
+[P3955R1]: https://wg21.link/p3955r1
+[P3980R1]: https://wg21.link/p3980r1
+[P4089R1]: https://wg21.link/p4089r1
+[P4506R0]: https://isocpp.org/files/papers/P4506R0.pdf
+[cplusplus/draft#9468]: https://github.com/cplusplus/draft/issues/9468
+[D4471R0]: https://isocpp.org/files/papers/D4471R0.html
+[D4482R0]: https://isocpp.org/files/papers/D4482R0.html
