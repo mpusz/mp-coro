@@ -314,7 +314,8 @@ adaptor covers one await at a time (in `mp_coro`, `stopped_as_optional`).
 - A call in a lambda inside a coroutine uses no coroutine's context: the lambda is not a coroutine, so a call there that
   uses the default is ill-formed. A lambda that is itself a coroutine uses its own promise.
 - Default arguments do not survive a function pointer, `std::invoke`, `std::function` or `std::bind`. There the context
-  is passed explicitly anyway.
+  is passed explicitly anyway. [P4506R0] (§4.2) counts this and the lambda above among the costs of every design that
+  keeps the context in the parameter list.
 - Only a **potentially evaluated** use is checked. In an unevaluated operand (`decltype(leaf(1))`, `sizeof`,
   `noexcept`, a `requires`-expression) nothing is evaluated, so no coroutine is needed. Generic code asks for the type
   of a call or whether it is valid outside any coroutine (a concept is never defined inside one), and the check would

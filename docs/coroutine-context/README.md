@@ -278,7 +278,7 @@ in a compiler, and real code to discuss.
 | [P2300R10] | `std::execution`, which calls `promise.unhandled_stopped()` "a library extension of the coroutine promise interface" |
 | [P3552R3], [P3980R1] | `std::execution::task`, with an `std::allocator_arg_t` parameter as its frame allocator channel |
 | [P4127R0] | "The Coroutine Frame Allocator Timing Problem": only a parameter or ambient state reaches `operator new`, and what `allocator_arg_t` costs (§7) |
-| [P4506R0] | "Coroutine Frame Allocator Customization Without Parameter Pollution": proposes a thread-local frame allocator slot as `std::pmr::get_current_frame_allocator()`, with its six limits (§5) |
+| [P4506R0] | "Coroutine Frame Allocator Customization Without Parameter Pollution": proposes a thread-local frame allocator slot as `std::pmr::get_current_frame_allocator()`, with its six limits (§5). Read as revised on 2026-12-15 under the same number: its §4.2 evaluates the caller's context of this design and objects that every declaration changes, that function pointers, `std::function` and non-coroutine lambdas lose the default argument, and that the parameter costs about a nanosecond per call more than the slot |
 | [P3570R2] | added the query `get_await_completion_adaptor` ([\[exec.get.await.adapt\]]) |
 | [P3941R4] | Scheduler Affinity, which rewrote the cases of `as_awaitable` |
 | [P2849R0] | "async-object - aka async-RAII": "all the sender/receiver features are language features being implemented in library" (§3) |
