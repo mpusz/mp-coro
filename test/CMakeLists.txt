@@ -43,6 +43,27 @@ if(${projectPrefix}COROUTINE_LANGUAGE_RULES)
     add_test(NAME coroutine_context_test_emulated COMMAND coroutine_context_test_emulated)
 endif()
 
+# `with_coroutine_context`: the caller's context through a polymorphic function wrapper (needs the language feature)
+if(${projectPrefix}COROUTINE_LANGUAGE_RULES)
+    add_executable(with_coroutine_context_test with_coroutine_context_test.cpp)
+    target_link_libraries(with_coroutine_context_test PRIVATE mp-coro::mp-coro)
+    add_test(NAME with_coroutine_context_test COMMAND with_coroutine_context_test)
+
+    # what must not compile, and the diagnostic it must give
+    function(add_with_coroutine_context_error name expected)
+        add_library(with_coroutine_context_${name} OBJECT EXCLUDE_FROM_ALL with_coroutine_context_test.cpp)
+        target_link_libraries(with_coroutine_context_${name} PRIVATE mp-coro::mp-coro)
+        string(TOUPPER "${name}" define)
+        target_compile_definitions(with_coroutine_context_${name} PRIVATE EXPECT_ERROR_${define})
+        add_test(NAME with_coroutine_context_${name}
+                 COMMAND ${CMAKE_COMMAND} --build ${CMAKE_BINARY_DIR} --target with_coroutine_context_${name} --config $<CONFIG>
+        )
+        set_tests_properties(with_coroutine_context_${name} PROPERTIES PASS_REGULAR_EXPRESSION "${expected}")
+    endfunction()
+    add_with_coroutine_context_error(outside_coroutine "used in 'outside', which is not a coroutine")
+    add_with_coroutine_context_error(plain_std_function "no viable conversion")
+endif()
+
 # the library's `when_all` and `when_any` against std::execution's, when stdexec is available
 find_package(stdexec CONFIG QUIET)
 if(TARGET STDEXEC::stdexec)
