@@ -122,9 +122,9 @@ destroyed](proposal.md#related-a-destructor-that-throws-while-a-coroutine-is-des
 
 ## Measured
 
-- **A stop through a chain** of `std::execution::task` costs about 35 ns per level in stdexec, where each frame is
-  destroyed from outside. In `mp_coro::task`, which resumes each level and unwinds it, it costs about 28 ns. Resuming
-  the body costs no more than destroying it from outside.
+- **A stop through a chain** costs about 28 ns per level both in `std::execution::task`, where each frame is
+  destroyed from outside, and in `mp_coro::task`, which resumes each level and unwinds it. Resuming the body costs no
+  more than destroying it from outside.
 - **A frame from the caller's context** costs what one from `allocator_arg_t` costs, within about a nanosecond per call.
 - **A cancellation point** in `std::execution::task`: 2.9 ns as one object with `as_awaitable` and `affine()`, 201 ns as
   a generic sender, which `affine` also reschedules.

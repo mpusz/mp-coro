@@ -33,7 +33,8 @@
 //   - when_any: `n - 1` operations suspended until a stop is requested, then one completing with a value: the
 //     group asks the others to stop, and they unwind
 // "mp_coro::task" is "language" with the Clang prototype; the `_emulated` executable forces the library's
-// emulation. The last column is std::execution alone (`stdexec::task` operations, `sync_wait` as the root).
+// emulation. The last column is std::execution alone (`stdexec::task` operations, `sync_wait` as the root), without
+// scheduler affinity (`inline_scheduler` as their start scheduler), which `mp_coro::task` does not have either.
 
 #include "run_inline.h"
 #include <exec/when_any.hpp>
@@ -95,7 +96,12 @@ constexpr const char* stopped_mode = MP_CORO_LANG_AWAIT_STOPPED ? "language" : "
   co_return -1;  // never reached
 }
 
-[[gnu::noinline]] stdexec::task<int> std_value_of(int v) { co_return v; }
+// without scheduler affinity, as `mp_coro::task`
+struct no_affinity_env {
+  using start_scheduler_type = stdexec::inline_scheduler;
+};
+
+[[gnu::noinline]] stdexec::task<int, no_affinity_env> std_value_of(int v) { co_return v; }
 
 template<std::size_t>
 using int_t = int;

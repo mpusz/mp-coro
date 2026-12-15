@@ -54,9 +54,9 @@ its call sites do not change.
 
 A frame allocation is the cost of a coroutine that a sender pipeline the compiler sees in full does not pay (see [The
 same logic as coroutines and as senders](measurements.md#the-same-logic-as-coroutines-and-as-senders)). Per call, a
-coroutine took 18 to 20 ns with its frame from the global heap, 11 to 13 ns from an arena as the caller's context, and
-6 to 9 ns where the compiler elided the frame. Senders type-erased per function, as code compiled separately needs
-them, took 55 to 76 ns.
+coroutine took 18 to 20 ns with its frame from the global heap, 10 to 13 ns from an arena as the caller's context, and
+6 to 8 ns where the compiler elided the frame. Senders type-erased per function, as code compiled separately needs
+them, took 54 to 74 ns.
 
 - **Give the root an arena or a pool.** With the caller's context, every frame of the chain comes from the resource the
   root names, without any help from the optimizer. A bump arena reset per request is the cheapest.
@@ -122,7 +122,7 @@ awaitable a sender, and the stop token and the allocator travel through `get_env
 completion to the first two (see [`std::execution`](execution.md)). What remains is cost. A coroutine that awaits a
 standard algorithm over coroutines crosses the boundary twice: each coroutine becomes a sender, and the algorithm
 becomes an awaitable again. Through a generic bridge, one more coroutine frame per operation, `stdexec::when_all` of 16
-tasks took 1045 ns against 377 ns for `mp_coro`'s own group. If that cost stayed, every coroutine library would need its
+tasks took 1044 ns against 378 ns for `mp_coro`'s own group. If that cost stayed, every coroutine library would need its
 own copy of every algorithm, as Capy has.
 
 The recommendations below remove it. With the first two, `std::execution`'s algorithms over tasks cost what native
@@ -130,13 +130,13 @@ groups cost:
 
 | ns per group, n operations | n = 2 | n = 4 | n = 16 |
 | --- | ---: | ---: | ---: |
-| `mp_coro::when_all` (native) | 64.9 | 111.4 | 377.0 |
-| `stdexec::when_all` over a generic bridge (a frame per task) | 135.9 | 258.2 | 1044.7 |
-| `stdexec::when_all` over tasks that are senders, a shared token type | **57.8** | **101.0** | **386.6** |
+| `mp_coro::when_all` (native) | 64.4 | 111.5 | 377.7 |
+| `stdexec::when_all` over a generic bridge (a frame per task) | 135.8 | 257.4 | 1043.6 |
+| `stdexec::when_all` over tasks that are senders, a shared token type | **58.2** | **101.0** | **388.3** |
 | the same, with a token type of the library's own | 107.3 | 196.4 | 809.7 |
-| `stdexec::when_all` of `std::execution::task`s, for reference | 119.0 | 172.2 | 485.0 |
+| `stdexec::when_all` of `std::execution::task`s, for reference | 109.4 | 156.3 | 423.7 |
 
-For `when_any` of 16 the native group takes 1312 ns, `exec::when_any` over the bridge 2379 ns, and over tasks that are
+For `when_any` of 16 the native group takes 1309 ns, `exec::when_any` over the bridge 2381 ns, and over tasks that are
 senders 1240 ns.
 
 ### Make the task a sender with no frame of its own
@@ -147,13 +147,13 @@ and the receiver, the promise holds a pointer to the operation state, and the ta
 pointer instead of transferring to an awaiting coroutine. The operation then completes the receiver with what the
 promise holds: a value, an `exception_ptr`, or stopped. The pointer costs 8 bytes per frame. The same mechanism lets
 the library's own groups and synchronous root start a task without a wrapper coroutine. That made `mp_coro::when_all` of
-16 tasks 35 percent faster (578 to 377 ns).
+16 tasks 35 percent faster (579 to 378 ns).
 
 ### Share the stop token type
 
 A receiver's token of the task's own type is used as it is. Any other stoppable token is forwarded through an
 `inplace_stop_source` in the operation state, with a stop callback registered for every operation. With a token type of
-its own, `stdexec::when_all` of 16 tasks took 810 ns instead of 387 ns. So a task type stores
+its own, `stdexec::when_all` of 16 tasks took 810 ns instead of 388 ns. So a task type stores
 `std::inplace_stop_token`. Until the standard library ships it, it uses the one of the `std::execution` implementation
 it works with. `mp_coro` uses stdexec's whenever `<stdexec/stop_token.hpp>` is visible, and its own otherwise. Every
 translation unit has to make the same choice.
@@ -196,7 +196,7 @@ so a coroutine library needs no copy of them for speed. A library that wants its
 does not need a second API either. [\[exec.as.awaitable\]] p7.2 transforms an awaited sender with the domain of the
 awaiting promise's environment (`get_domain`), so the task's domain can turn `co_await when_all(a, b)` of its own tasks
 into its native group while the user writes the standard algorithm. `mp_coro` prototypes this (`task_domain`). It took
-403 ns for 16 tasks, no faster than the standard `when_all` over tasks that are senders, so it is not worth its
+402 ns for 16 tasks, no faster than the standard `when_all` over tasks that are senders, so it is not worth its
 complexity today.
 
 The standard compositions of the other tools, such as `stopped_as_optional`, `sync_wait` and `spawn`, over a task that

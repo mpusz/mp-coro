@@ -22,6 +22,9 @@ loops. The results below were measured on 2026-12-15, at mp-coro `cf8ac5c`; the 
 at `d767b9f`, with the runs of the two interleaved. [Variant A, compared in the
 compiler](#variant-a-compared-in-the-compiler) was measured on 2026-12-14, at mp-coro `d74d751`.
 
+`std::execution::task` is measured without scheduler affinity, with `inline_scheduler` as its start scheduler, because
+`mp_coro::task` has none: both resume where the awaited operation completes. Affinity is independent of the proposal.
+
 ## Results
 
 ### The same logic as coroutines and as senders
@@ -34,30 +37,26 @@ heap or from the same bump arena, which `mp_coro::task` gets as the caller's con
 `allocator_arg_t` with a `polymorphic_allocator`. ns per call, global-heap allocations per tree in parentheses,
 2026-12-15:
 
-| Depth (calls) | plain functions | senders | senders, type-erased | heap: `mp_coro::task` | heap: `std::execution::task` | arena: `mp_coro::task` | arena: `std::execution::task` | the same, no affinity | `mp_coro::task`, inlinable |
-| ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| 1 (3) | 0.8 | 0.2 | 55.5 (2) | 18.4 (3) | 48.5 (3) | 10.7 | 42.4 | 35.9 | 6.1 |
-| 4 (31) | 1.0 | 0.7 | 66.4 (30) | 19.7 (31) | 31.0 (31) | 11.4 | 22.8 | 16.0 | 7.2 |
-| 8 (511) | 1.4 | 1.3 | 75.8 (510) | 20.3 (511) | 30.0 (511) | 12.9 | 23.1 | 15.5 | 8.4 |
+| Depth (calls) | plain functions | senders | senders, type-erased | heap: `mp_coro::task` | heap: `std::execution::task` | arena: `mp_coro::task` | arena: `std::execution::task` | `mp_coro::task`, inlinable |
+| ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 1 (3) | 0.8 | 0.2 | 53.6 (2) | 18.2 (3) | 41.7 (3) | 10.1 | 35.2 | 5.7 |
+| 4 (31) | 1.0 | 0.7 | 65.9 (30) | 19.6 (31) | 23.6 (31) | 10.8 | 15.4 | 6.9 |
+| 8 (511) | 1.4 | 1.3 | 74.4 (510) | 20.3 (511) | 22.3 (511) | 12.9 | 15.2 | 8.3 |
 
 - **Senders whose whole pipeline the compiler sees** cost what plain functions cost: the compiler folds them.
 - **Senders type-erased at every function** (`exec::any_sender`), as a function compiled separately has to return
-  them, allocate an operation state per call and take 55 to 76 ns per call.
-- **The arena** saves both task types about 8 ns per call against the global heap. With the same arena,
-  `mp_coro::task` takes 11 to 13 ns per call and `std::execution::task` 22 to 42 ns, under `sync_wait`, whose cost
-  (about 21 ns per tree) shows at depth 1. The proposal changes how the arena reaches the frames, not what an
-  allocation from it costs.
-- **Scheduler affinity** is most of the rest. `std::execution::task` resumes on its start scheduler, a type-erased
-  `task_scheduler`, and wraps what it awaits in `affine`; `mp_coro::task` resumes wherever the awaited operation
-  completes. With `inline_scheduler` as its start scheduler, `std::execution::task` takes 15 to 16 ns per call in the
-  larger trees. The last 3 ns are the rest of its implementation in stdexec.
+  them, allocate an operation state per call and take 54 to 74 ns per call.
+- **The arena** saves both task types 7 to 9 ns per call against the global heap. The proposal changes how the arena
+  reaches the frames, not what an allocation from it costs. With the same arena, `mp_coro::task` takes 10 to 13 ns per
+  call, and `std::execution::task` 14 to 15 ns in the trees of 31 calls or more. In the smallest tree its root,
+  `sync_wait`, adds about 21 ns, shared by three calls.
 - **When the compiler sees the calls**, the prototype elides every frame allocation of `mp_coro::task` (HALO) and a
-  call takes 6 to 9 ns. What remains is the coroutine's resumption, which the compiler does not fold. Neither the
-  prototype nor GCC 15 elides a frame of `std::execution::task`, with or without affinity.
+  call takes 6 to 8 ns. What remains is the coroutine's resumption, which the compiler does not fold. Neither the
+  prototype nor GCC 15 elides a frame of `std::execution::task` here.
 
-With GCC 15 (the emulation; the same machine), the sender pipeline is not folded (4 to 6 ns), type-erased senders take
-45 to 58 ns, `mp_coro::task` 23 to 24 ns from the heap and 14 to 17 ns from the arena, `std::execution::task` 32 to 48
-ns and 25 to 41 ns, and GCC elides no frame: the inlinable coroutines allocate as the others do.
+With GCC 15 (the emulation; the same machine), the sender pipeline is not folded (4 to 5 ns), type-erased senders take
+43 to 56 ns, `mp_coro::task` 23 to 25 ns from the heap and 15 to 18 ns from the arena, `std::execution::task` 27 to 46
+ns and 24 to 37 ns, and GCC elides no frame: the inlinable coroutines allocate as the others do.
 
 The caller's context takes the frame allocation off the global heap without any help from the optimizer, and HALO
 removes it entirely where the compiler can see the calls. A coroutine then costs a few nanoseconds per call more than a
@@ -70,14 +69,14 @@ parentheses the same chain completed with a value:
 
 | Depth | exception | `error_code` (Capy) | `std::execution::task` (stdexec) | `mp_coro::task` (language) |
 | ---: | ---: | ---: | ---: | ---: |
-| 1 | 2324 (24.2) | 31.3 (30.6) | 103.7 (106.2) | 26.0 (27.0) |
-| 64 | 67429 (1659) | 1649 (1803) | 2286 (2406) | 1783 (1841) |
+| 1 | 2312 (25.2) | 31.0 (30.2) | 91.1 (93.2) | 25.7 (27.0) |
+| 64 | 66587 (1647) | 1674 (1800) | 1832 (1950) | 1759 (1810) |
 
 A stop costs `mp_coro::task` what a completed value costs, and at depth 64 about as much as an `error_code` returned and
-checked at every level. An exception costs 89 times as much at depth 1 and 38 times at depth 64. Per level beyond depth
-1, a stop costs about 28 ns in `mp_coro::task`, which resumes each level and unwinds it, and about 35 ns in
-`std::execution::task`, which destroys each frame from outside. At depth 1 most of `std::execution::task`'s time is
-`sync_wait`, and its value path costs the same.
+checked at every level. An exception costs 90 times as much at depth 1 and 38 times at depth 64. Per level beyond depth
+1, a stop costs about 28 ns in both task types: `mp_coro::task` resumes each level and unwinds it, and
+`std::execution::task` destroys each frame from outside. Resuming the body costs no more than destroying it. At depth 1
+most of `std::execution::task`'s time is `sync_wait`, and its value path costs the same.
 
 **The happy path** (`context_bench` C, ns per call at depth 64, no stop requested, every frame from the global heap):
 32.4 without a cancellation point, 32.2 with `co_await stop_if_requested` in every frame, 32.3 with a live stop token.
@@ -98,19 +97,19 @@ frame of `mp_coro::task` (`context_bench` E) is 136 bytes, with an 8-byte resour
 | `when_all` | n = 2 | n = 4 | n = 16 |
 | --- | ---: | ---: | ---: |
 | native, before a task was a sender | 86.1 | 140.5 | 578.6 |
-| native | 64.9 | 111.4 | 377.0 |
-| `stdexec::when_all` over a generic bridge (a frame per task) | 135.9 | 258.2 | 1044.7 |
-| `stdexec::when_all` over tasks that are senders | 57.8 | 101.0 | 386.6 |
+| native | 64.4 | 111.5 | 377.7 |
+| `stdexec::when_all` over a generic bridge (a frame per task) | 135.8 | 257.4 | 1043.6 |
+| `stdexec::when_all` over tasks that are senders | 58.2 | 101.0 | 388.3 |
 | the same, with `mp_coro`'s own stop token type | 107.3 | 196.4 | 809.7 |
-| `stdexec::when_all` rewritten to the native group by the task's domain | 67.0 | 104.3 | 402.7 |
-| `stdexec::when_all` of `std::execution::task`s under `sync_wait` | 119.0 | 172.2 | 485.0 |
+| `stdexec::when_all` rewritten to the native group by the task's domain | 67.1 | 104.5 | 401.9 |
+| `stdexec::when_all` of `std::execution::task`s under `sync_wait` | 109.4 | 156.3 | 423.7 |
 
 | `when_any` (n - 1 operations stopped by the winner) | n = 2 | n = 4 | n = 16 |
 | --- | ---: | ---: | ---: |
 | native, before a task was a sender | 161.1 | 336.3 | 1510.1 |
-| native | 152.3 | 304.9 | 1312.0 |
-| `exec::when_any` over a generic bridge | 255.3 | 552.1 | 2379.2 |
-| `exec::when_any` over tasks that are senders | 144.0 | 298.9 | 1239.8 |
+| native | 151.6 | 303.7 | 1309.0 |
+| `exec::when_any` over a generic bridge | 255.1 | 556.4 | 2381.2 |
+| `exec::when_any` over tasks that are senders | 144.0 | 299.2 | 1240.0 |
 
 A task that is a sender and shares the stop token type of `std::execution` makes the standard groups as fast as the
 native ones. With a token type of its own every operation forwards the stop through one more stop source, and the cost

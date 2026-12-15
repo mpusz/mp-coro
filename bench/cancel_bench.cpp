@@ -28,7 +28,8 @@
 //   - error_code:  the leaf returns `errc::operation_canceled` as a value and every level checks it and returns it
 //                  (Capy's style: `auto [ec, n] = co_await ...; if (ec) co_return ...;`)
 //   - stdexec:     `std::execution::task` (stdexec's `stdexec::task`), the leaf awaits `just_stopped()`, every level
-//                  is completed as stopped through `unhandled_stopped()`; the root is `sync_wait`
+//                  is completed as stopped through `unhandled_stopped()`; the root is `sync_wait`. Without scheduler
+//                  affinity (`inline_scheduler` as its start scheduler), which `mp_coro::task` does not have either
 //   - mp_coro::task: the target design: the leaf's `co_await stop_if_requested` sees the stop token and resumes the
 //                  coroutine, `await_stopped()` makes every level unwind itself. "language" with the Clang prototype;
 //                  the `_emulated` executable forces the library's emulation (an exception per level)
@@ -285,7 +286,12 @@ int run_generated(int d)
 // ---- std::execution::task (stdexec) ----
 
 #ifdef MP_CORO_BENCH_STDEXEC
-[[gnu::noinline]] stdexec::task<int> stdexec_chain(int d)
+// without scheduler affinity, as `mp_coro::task`
+struct no_affinity_env {
+  using start_scheduler_type = stdexec::inline_scheduler;
+};
+
+[[gnu::noinline]] stdexec::task<int, no_affinity_env> stdexec_chain(int d)
 {
   if (d == 0) {
     if (cancel) co_await stdexec::just_stopped();
