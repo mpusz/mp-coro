@@ -2,110 +2,147 @@
 
 Part of [Coroutine context and the stopped completion](README.md).
 
-`mp_coro` and the prototype, measured. The numbers back the performance statements against C++26.
-
-## What is measured
-
-The emulation throws on a stop, and neither the language rule nor `std::execution::task` does. So whatever the rule
-gains over it does not come from avoiding an exception. What is to be measured, and where:
+The numbers behind the performance statements of the other pages, measured with `mp_coro` and the Clang prototype.
 
 | Question | Benchmark |
 | --- | --- |
-| A stop through a chain: each level resumed and unwound (the rule) or destroyed from outside (`unhandled_stopped()`) | `cancel_bench`: the columns `mp_coro::task (language)` and `std::execution::task (stdexec)` |
-| The price of cancellation support when no stop happens | `cancel_bench`, the times in parentheses (completed with a value); `context_bench` C |
-| The allocator channel: `allocator_arg_t`, a thread-local, the caller context | `context_bench` A, and E for the frame sizes |
-| A group: the native `when_all`/`when_any` or `std::execution`'s over `as_sender` | `group_bench` |
-| Each `mp_coro` tool against its standard composition ([the table](mp-coro.md#the-librarys-tools-against-stdexecution)) | `interface_bench` |
+| The same logic as coroutines and as senders: what a frame allocation costs, and how far its management gets | `logic_bench` |
+| A stop through a chain: each level resumed and unwound (the rule) or destroyed from outside (`unhandled_stopped()`) | `cancel_bench` |
+| The price of cancellation support when no stop happens | `cancel_bench` (in parentheses), `context_bench` C |
+| The frame allocator: the caller context, `allocator_arg_t`, a thread-local | `context_bench` A, and E for the frame sizes |
+| `std::execution`'s groups over coroutines against a coroutine library's own | `group_bench` |
+| The standard adaptors over a task against a coroutine library's own tools | `interface_bench` |
 
-The `allocator_arg_t` column of `context_bench` uses a task of this experiment, not `std::execution::task`.
+## Setup
+
+A ThinkPad P1 Gen 8 (Intel Core Ultra 9 285H) on native Ubuntu 26.10, kernel 7.3, the `performance` governor, turbo
+off, on AC power, every benchmark pinned to P-core 2. The compiler is the prototype (`mpusz/llvm-project` `3d1ede1`),
+Release, static `libstdc++`, with stdexec 0.11.0. Each number is the median of 5 runs, each run the best of 15 timed
+loops. The results below were measured on 2026-12-15, with the runs of this branch before and after a task became a
+sender interleaved. The sections [Without the language rules](#without-the-language-rules) and [Variant A, compared in
+the compiler](#variant-a-compared-in-the-compiler) were measured on 2026-12-14, at mp-coro `d74d751`.
 
 ## Results
 
-One run on 2026-12-14, on a ThinkPad P1 Gen 8 (Intel Core Ultra 9 285H) on native Ubuntu 26.10, kernel 7.3, the
-`performance` governor, turbo off, every benchmark pinned to P-core 2, on AC power. Each number below is the median of 5
-runs, each run the best of 15 timed loops. The compiler is the prototype (`mpusz/llvm-project` `3d1ede1`, mp-coro
-`d74d751`), Release, static `libstdc++`. Times are per chain at depths 1 and 64, unless stated otherwise.
+### The same logic as coroutines and as senders
 
-**A stop through a chain** (`cancel_bench`). Each cell is the chain completed as stopped, and in parentheses the same
-chain completed with a value:
+`logic_bench`: a tree of calls of depth D, in which every call makes two calls, the second with the result of the
+first, and computes on the two results. Every version is written from templates on D with the same structure. The
+senders are `level<D-1>(x) | let_value([](int a) { return level<D-1>(a ^ D) | then(mix); })`, started by a receiver on
+the stack. ns per call, global-heap allocations per tree in parentheses, 2026-12-15:
+
+| Depth (calls) | plain functions | senders | senders, type-erased | `mp_coro::task`, heap | `mp_coro::task`, caller context | `mp_coro::task`, inlinable | `std::execution::task` |
+| ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 1 (3) | 0.8 | 0.2 | 55.6 (2) | 18.4 (3) | 10.8 | 6.7 | 48.5 (3) |
+| 4 (31) | 1.0 | 0.7 | 66.9 (30) | 19.8 (31) | 11.6 | 7.1 | 30.8 (31) |
+| 8 (511) | 1.4 | 1.3 | 76.3 (510) | 20.3 (511) | 13.0 | 8.5 | 29.8 (511) |
+
+- **Senders whose whole pipeline the compiler sees** cost what plain functions cost: the compiler folds them.
+- **Senders type-erased at every function** (`exec::any_sender`), as a function compiled separately has to return
+  them, allocate an operation state per call and take 56 to 76 ns per call.
+- **A coroutine** takes 18 to 20 ns per call with its frame from the global heap, and 11 to 13 ns with the frame from
+  the caller's context, with no global allocation. When the compiler sees the calls, the prototype elides every frame
+  allocation (HALO) and a call takes 7 to 9 ns. What remains is the coroutine's resumption, which the compiler does not
+  fold.
+- **`std::execution::task`** takes 30 to 49 ns per call, under `sync_wait`, with its frames from the global heap.
+
+With GCC 15 (the emulation; the same machine), the sender pipeline is not folded (4 to 8 ns), type-erased senders take
+43 to 58 ns, a coroutine 23 to 25 ns from the heap and 15 to 17 ns from the caller's context, and GCC elides no frame:
+the inlinable coroutines allocate as the others do.
+
+The caller's context removes the frame allocation from the global heap without any help from the optimizer, and HALO
+removes it entirely where the compiler can see the calls. A coroutine then costs a few nanoseconds per call more than a
+sender pipeline that is fully visible to the compiler, and several times less than one that is not.
+
+### Cancellation, allocation, and the boundary with senders
+
+**A stop through a chain** (`cancel_bench`, ns per chain). Each cell is the chain completed as stopped, and in
+parentheses the same chain completed with a value:
 
 | Depth | exception | `error_code` (Capy) | `std::execution::task` (stdexec) | `mp_coro::task` (language) |
 | ---: | ---: | ---: | ---: | ---: |
-| 1 | 2203 ns (22.5 ns) | 31.3 ns (30.6 ns) | 103.6 ns (106.1 ns) | 24.5 ns (24.8 ns) |
-| 64 | 64301 ns (1636 ns) | 1619 ns (1754 ns) | 2230 ns (2345 ns) | 1645 ns (1703 ns) |
+| 1 | 2324 (24.2) | 31.3 (30.6) | 103.7 (106.2) | 26.0 (27.0) |
+| 64 | 67429 (1659) | 1649 (1803) | 2286 (2406) | 1783 (1841) |
 
-A stop costs `mp_coro::task` what a completed value costs. At depth 64 that is about as much as an `error_code` returned
-at every level. At depth 1 the `error_code` chain takes 31.3 ns against 24.5 ns, and `std::execution::task` about four
-times as much, but that is mostly fixed cost, not the stop. `std::execution::task` runs under `sync_wait`, and its value
-path costs the same. `mp_coro::task` runs under `run_inline`, which has no frame of its own. Per level beyond depth 1, a
-stop costs about 26 ns in `mp_coro::task` and about 34 ns in `std::execution::task`. An exception costs about 90 times
-as much as a stop in `mp_coro::task` at depth 1 and 39 times as much at depth 64.
+A stop costs `mp_coro::task` what a completed value costs, and at depth 64 about as much as an `error_code` returned and
+checked at every level. An exception costs 89 times as much at depth 1 and 38 times at depth 64. Per level beyond depth
+1, a stop costs about 28 ns in `mp_coro::task`, which resumes each level and unwinds it, and about 35 ns in
+`std::execution::task`, which destroys each frame from outside. At depth 1 most of `std::execution::task`'s time is
+`sync_wait`, and its value path costs the same.
 
-On the happy path (`context_bench` C, ns per coroutine call, no stop requested, on the chain that allocates every frame
-from the global heap), `co_await stop_if_requested` in every frame costs nothing measurable. At depth 64, 30.6 ns
-without it, 30.6 ns with it, 30.7 ns with a live stop token.
+**The happy path** (`context_bench` C, ns per call at depth 64, no stop requested, every frame from the global heap):
+32.4 without a cancellation point, 32.2 with `co_await stop_if_requested` in every frame, 32.3 with a live stop token.
 
-**The allocator channel** (`context_bench` A, ns per coroutine call). The arena channels all allocate from the same bump
-arena, and `allocator_arg_t` and the thread-local use the library task type of variant A (`basic_task` with an
-allocator or thread-local policy):
+**The frame allocator** (`context_bench` A, ns per call). The three channels allocate from the same bump arena.
+`allocator_arg_t` and the thread-local use the task type of variant A with an allocator or thread-local policy:
 
 | Depth | `mp_coro::task`, global heap | `mp_coro::task`, caller context | `allocator_arg_t` | thread-local |
 | ---: | ---: | ---: | ---: | ---: |
-| 1 | 18.7 ns | 11.0 ns | 10.8 ns | 10.7 ns |
-| 64 | 30.2 ns | 12.9 ns | 12.8 ns | 11.9 ns |
+| 1 | 20.4 | 10.7 | 9.6 | 10.1 |
+| 64 | 32.4 | 12.9 | 11.8 | 11.6 |
 
-The caller context is as fast as `allocator_arg_t` and within about a nanosecond of a thread-local, and none of the
-three touches the global heap. The frames of `mp_coro::task` (`context_bench` E) are 128 bytes, each with its 8-byte
-resource footer.
+The caller context is within about a nanosecond of the other two, and none of the three touches the global heap. A
+frame of `mp_coro::task` (`context_bench` E) is 136 bytes, with an 8-byte resource footer.
 
-For a group of 16 operations (`group_bench`), `when_all` takes 553 ns native and 1016 ns through `stdexec::when_all`
-over `as_sender`. With `std::execution` alone it takes 479 ns, less than native, so the overhead is the `as_sender`
-bridge. `when_any` takes 1486 ns native and 2256 ns through `exec::when_any`. The bridge costs about 29 ns per operation
-for `when_all` and about 48 ns for `when_any`. For operations that do I/O that is noise. For fine-grained operations,
-`when_all` takes 1.84 times as long and `when_any` 1.5 times.
+**Groups** (`group_bench`, ns per group of n operations, inside an `mp_coro::task`):
 
-**Each tool against its standard composition** (`interface_bench`, ns per operation):
+| `when_all` | n = 2 | n = 4 | n = 16 |
+| --- | ---: | ---: | ---: |
+| native, before a task was a sender | 86.1 | 140.5 | 578.6 |
+| native | 64.9 | 111.4 | 377.0 |
+| `stdexec::when_all` over a generic bridge (a frame per task) | 135.9 | 258.2 | 1044.7 |
+| `stdexec::when_all` over tasks that are senders | 57.8 | 101.0 | 386.6 |
+| the same, with `mp_coro`'s own stop token type | 107.3 | 196.4 | 809.7 |
+| `stdexec::when_all` rewritten to the native group by the task's domain | 67.0 | 104.3 | 402.7 |
+| `stdexec::when_all` of `std::execution::task`s under `sync_wait` | 119.0 | 172.2 | 485.0 |
+
+| `when_any` (n - 1 operations stopped by the winner) | n = 2 | n = 4 | n = 16 |
+| --- | ---: | ---: | ---: |
+| native, before a task was a sender | 161.1 | 336.3 | 1510.1 |
+| native | 152.3 | 304.9 | 1312.0 |
+| `exec::when_any` over a generic bridge | 255.3 | 552.1 | 2379.2 |
+| `exec::when_any` over tasks that are senders | 144.0 | 298.9 | 1239.8 |
+
+A task that is a sender and shares the stop token type of `std::execution` makes the standard groups as fast as the
+native ones. With a token type of its own every operation forwards the stop through one more stop source, and the cost
+of the bridge comes back.
+
+**The standard adaptors over a task** (`interface_bench`, ns per operation, the task a sender):
 
 | Tool | `mp_coro` | standard | standard / `mp_coro` |
 | --- | ---: | ---: | ---: |
-| stop token | 0.1 ns | 3.8 ns | n/a |
-| `stopped_as_optional`, value | 12.1 ns | 39.2 ns | 3.2x |
-| `stopped_as_optional`, stopped | 21.2 ns | 48.3 ns | 2.3x |
-| sync root | 31.1 ns | 87.9 ns | 2.8x |
-| created in `connect` | 91.4 ns | 96.7 ns | 1.06x |
-| `spawn` | 15.6 ns | 62.5 ns | 4.0x |
+| read the stop token | 0.2 | 3.7 | n/a |
+| `stopped_as_optional`, value | 12.6 | 18.4 | 1.5x |
+| `stopped_as_optional`, stopped | 22.4 | 28.3 | 1.3x |
+| a synchronous root | 26.3 | 74.3 | 2.8x |
+| a task created in `connect` | 79.3 | 81.0 | 1.0x |
+| `spawn` | 18.6 | 32.2 | 1.7x |
 
-The fine-grained tools take 2.3 to 4 times as long on the standard path. A task created in `connect` is within 6%,
-because the allocation dominates. The compiler folds the native reads of the stop token into one. The 0.1 ns is the
-task's own cost spread over 64 reads, so its row has no ratio. `read_env` costs about 4 ns per read.
+Through the generic bridge the same standard compositions took 39.4, 48.4, 88.4, 97.0 and 62.9 ns. The synchronous root
+and `spawn` still differ because `sync_wait` runs a `run_loop` and `spawn` needs an async scope. The compiler folds the
+native reads of the stop token into one, so that row has no ratio.
 
-## The emulation's cost
+## Without the language rules
 
-The `_emulated` benchmarks, built with the same prototype and the language rules switched off, against the language
-build:
+The `_emulated` benchmarks are built with the same prototype and the language rules switched off. They show what a
+library and its users pay without the rules (see [Without the language
+rules](adopting.md#without-the-language-rules-what-a-library-pays)):
 
-- A stop unwinds with an exception, and costs more than one. It takes 2543 ns against 24.5 ns at depth 1
-  (`cancel_bench`), 81502 ns against 1645 ns at depth 64. That is 16 and 28 percent more than the exception column of
-  `cancel_bench` in the same build (2190 ns and 63607 ns). `stopped_as_optional` of a stopped task takes 1193 ns against
-  21.2 ns, and `when_any`, which stops the losers, 42079 ns against 1486 ns for 16 operations.
-- Every other exception that leaves an `mp_coro::task` is rethrown once more at every level. The emulated
-  `unhandled_exception()` rethrows it to tell its own `stop_unwind` from a user's exception. With the extra wrapper the
-  emulation adds, that more than doubles the cost. The chain of `context_bench` B that throws at its leaf takes 4019 ns
-  against 1951 ns at depth 1, and 108828 ns against 42986 ns at depth 64. The exception column of `cancel_bench`, whose
-  task type has no emulation, takes the same in both builds.
-- The frame sizes are identical, and the other paths are at most 6 percent slower (the global-heap and happy-path chains
-  at depth 16 by 6 percent, `spawn` by 5 percent, `when_all` by 2.8 percent). The stop-token row, 0.1 against 0.2 ns, is
-  below the resolution. Some rows at depth 1 are slightly faster in the emulated build.
+- **A stop is an exception.** It takes 2543 ns against 24.5 ns at depth 1 (`cancel_bench`), and 81502 ns against 1645
+  ns at depth 64. That is 16 and 28 percent more than a plain exception through the same chain. `stopped_as_optional` of
+  a stopped task takes 1193 ns against 21.2 ns. `when_any` of 16 operations, which stops the losers, takes 21105 ns
+  against 1312 ns (2026-12-15).
+- **Every other exception costs twice as much.** The emulated `unhandled_exception()` rethrows it to tell its own stop
+  from a user's exception. The chain of `context_bench` B that throws at its leaf takes 4019 ns against 1951 ns at depth
+  1, and 108828 ns against 42986 ns at depth 64.
+- **The other paths** are at most 6 percent slower, and the frame sizes are the same. `when_all` of 16 takes 396.9 ns
+  against 377.0 ns (2026-12-15).
 
 ## Variant A, compared in the compiler
 
-The emulation of [variant A](alternatives.md#the-frame-hook-variant-a) is kept in `bench/rejected_variant_a/` only as a
-column of the benchmarks. That column measures library code standing in for a compiler. To compare the speed of the two
-designs, variant A is also implemented in Clang from the same base (branch `feature/coroutine-context-frame-hook` of
-`mpusz/llvm-project` and of `mpusz/mp-coro`), so both can be measured against the same unmodified compiler.
-
-Both prototypes, measured in the same setup as above, the same evening (variant A: `mpusz/llvm-project` `0e70c14`,
-mp-coro `84ce9f8`):
+[Variant A](alternatives.md#the-frame-hook-variant-a) is also implemented in Clang from the same base (branch
+`feature/coroutine-context-frame-hook` of `mpusz/llvm-project` `0e70c14` and of `mpusz/mp-coro` `84ce9f8`), so both
+designs are measured against the same unmodified compiler:
 
 | Depth 1 / 64 | Variant A (frame hook) | This proposal (`mp_coro::task`, language) |
 | --- | ---: | ---: |
@@ -115,15 +152,9 @@ mp-coro `84ce9f8`):
 | `stop_if_requested` in every frame, no stop, per call | 18.2 / 29.3 ns | 18.6 / 30.6 ns |
 | frame of one link, global heap | 120 bytes | 128 bytes |
 
-Variant A is ahead in every row, by 1 to 10 percent. The rows, however, compare different task types from different
-library commits (`variant_a::basic_task<int, default_new_policy>` with the native hook against `mp_coro::task`), and the
-drift between the two builds is of the same size. The frame-hook branch's `mp_coro::task` (its stopped completion
-emulated there, 112-byte frames) runs 28.7 ns per call at depth 64 without a stop check, and this branch's 30.6 ns.
-Variant A's library emulation on this proposal's compiler (32.6 ns) beats native variant A (34.6 ns) at depth 1 of
-`context_bench` B. Speed does not separate the two designs, so [the choice](alternatives.md#the-frame-hook-variant-a)
-rests on what the user can do.
-
-Variant A's hook adds 8 bytes to every frame. The language rules of this proposal add none. On this proposal's compiler
-the frame of `mp_coro::task` is 128 bytes in both the language and the emulated build. It is 16 bytes larger than on the
-frame-hook branch, whose frames also carry the hook's 8. This branch's library adds 24: the memory-resource pointer the
-promise keeps, and the stop token with its bridge that the task's awaiter holds.
+Variant A is ahead in every row, by 1 to 10 percent. But the rows compare different task types from different library
+commits, and the drift between the two builds is of the same size: the frame-hook branch's own `mp_coro::task` runs
+28.7 ns per call at depth 64 without a stop check, and this branch's 30.6 ns. Speed does not separate the two designs,
+so [the choice](alternatives.md#the-frame-hook-variant-a) rests on what the user can do. Variant A's hook adds 8 bytes
+to every frame. The language rules of this proposal add none: the frame of `mp_coro::task` is the same size in the
+language and the emulated build.

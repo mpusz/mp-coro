@@ -1,8 +1,8 @@
 # Alternatives set aside
 
 Part of [Coroutine context and the stopped completion](README.md). The first four sections are designs for the
-standard that were considered and not proposed, with the reasons. The comparison with Capy and Corosio sets the
-proposal, as `mp_coro::task` uses it, against an existing design, and marks its `mp_coro` rows.
+standard that were considered and not proposed, with the reasons. The comparison with Capy and Corosio sets a task type
+that adopts the proposal against an existing design.
 
 The section on a cancellation point at every `co_await` also says what a task type may do on its own.
 
@@ -158,32 +158,32 @@ stop itself. The child's frame is then destroyed before its body runs.
 
 ## Compared with Capy and Corosio (Vinnie Falco's design)
 
-The proposal as `mp_coro::task` uses it, against Capy. Rows about the language rules hold for any task type that adopts
-them. Rows that name `mp_coro` entities (`sync_await`, `stop_if_requested`, `stopped_as_optional`, the
-`inplace_stop_token` in the promise) describe `mp_coro`'s choices, and are marked "(`mp_coro`)".
+A task type that adopts the proposal, against Capy. The names in the right column (`sync_await`, `stopped_as_optional`)
+are those of the reference implementation; any task type that adopts the proposal has the same behavior under its own
+names.
 
 Capy sources read at `cppalliance/capy` `b2c6d83` (2026-12-09).
 
 ### What the user sees
 
-| | Capy | This design (`mp_coro::task`) |
+| | Capy | A task type that adopts the proposal |
 | --- | --- | --- |
 | Declaration | `task<T> f(socket&)` | `task<T> f(socket&, frame_context = std::current_coroutine_context())` |
 | Call site | `co_await f(s)` | `co_await f(s)` |
-| Launch (`mp_coro`) | `run_async(ex, token)(f(s))`: the wrapper sets the thread-local slot in its constructor, before `f(s)` is evaluated | `sync_await(f(s, frame_context{&arena}), token)`: the context is an argument |
-| Forgetting the allocator (`mp_coro`) | compiles; the frame silently comes from the default resource (P4506R0 §5) | does not compile: neither a task coroutine without the parameter nor a plain function that drops the context |
+| Launch | `run_async(ex, token)(f(s))`: the wrapper sets the thread-local slot in its constructor, before `f(s)` is evaluated | `sync_await(f(s, frame_context{&arena}), token)`: the context is an argument |
+| Forgetting the allocator | compiles; the frame silently comes from the default resource (P4506R0 §5) | does not compile: a plain function that drops the context, and, if the task type requires the parameter, a coroutine without it |
 | Creating a task outside the launcher (`auto t = f(s);` first) | compiles; wrong allocator, silently | the argument is still required |
-| Seeing a stop (`mp_coro`) | the awaited I/O completes with `error::canceled`; the body checks `ec` and returns, at every level | `co_await stop_if_requested` or a stoppable leaf; the chain unwinds by itself |
-| Handling a stop (`mp_coro`) | `if (ec == cond::canceled) ...` | `co_await stopped_as_optional(...)` (later a `stopped { }` block) |
+| Seeing a stop | the awaited I/O completes with `error::canceled`; the body checks `ec` and returns, at every level | a cancellation point or a stoppable leaf; the chain unwinds by itself |
+| Handling a stop | `if (ec == cond::canceled) ...` | `co_await stopped_as_optional(...)` (later a `stopped { }` block) |
 | Awaiting a foreign awaitable | must satisfy `ContextAwaitable` (two-argument `await_suspend`), else a compile error | any awaitable. An awaitable that reads the stop token as `std::execution` does (`get_stop_token(get_env(h.promise()))`) gets it, and any other is not cancelled |
 
 ### What happens underneath
 
-| | Capy | This design (`mp_coro::task`) |
+| | Capy | A task type that adopts the proposal |
 | --- | --- | --- |
 | Frame allocator channel | one `thread_local memory_resource*`, written by every launcher, by `initial_suspend`'s `await_resume` of every task, and on every resumption by the `ContextAwaitable` machinery. Any other `resume()` must go through `safe_resume` | one parameter per call; the promise stores it (one pointer); no thread-local |
-| Freeing a frame (`mp_coro`) | resource pointer in a footer behind the frame | the same footer |
-| Await-time environment (`mp_coro`) | `await_context const*` passed to `await_suspend(h, env)`, stored in the child's promise | an `inplace_stop_token` (one pointer) handed to the awaitable by the awaiting promise |
+| Freeing a frame | resource pointer in a footer behind the frame | the same footer |
+| Await-time environment | `await_context const*` passed to `await_suspend(h, env)`, stored in the child's promise | the promise's `get_env()`, as in `std::execution`; the stop token is typically an `inplace_stop_token` (one pointer) |
 | Stopped | not a completion: a stop is a value (`error_code`); each level resumes and returns. The `early-quitter` example (Steve Gerbino) builds an exception-free stop as a separate coroutine type that hands its operations an extra "gate" coroutine frame, walks up to the topmost quitter without resuming the stopped bodies, and turns the stop back into a `canceled` value at the first non-quitter | a third completion: each level is resumed, sees the stop through `await_stopped()`, unwinds and completes as stopped, up to the first handler; no extra frame |
 | Why Capy needs the gate | `await_suspend` gets `std::coroutine_handle<>`, which cannot reach a promise hook | no promise hook is reached through a handle. The leaf calls `resume()`, and the leaf's awaiter carries the stop. Only the language rule can resume the body and leave it without an exception |
 

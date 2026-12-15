@@ -24,7 +24,7 @@ The examples of these documents run on Compiler Explorer, with the compiler `cla
   ([source](../../example/compiler-explorer/6-error-missing-context.cpp)): a task coroutine without a `frame_context`
   parameter does not compile (`mp_coro` only).
 - [7-stdexec][ce-7-stdexec] ([source](../../example/compiler-explorer/7-stdexec.cpp)): [a stop that crosses senders and
-  coroutines](execution.md#how-a-stop-crosses-senders-and-coroutines). It needs stdexec on Compiler Explorer, and the
+  coroutines](execution.md#a-stop-across-senders-and-coroutines). It needs stdexec on Compiler Explorer, and the
   link works only after stdexec is available there.
 
 Each example is also a test of `example/compiler-explorer/CMakeLists.txt`. A link embeds its source, so after a change
@@ -115,7 +115,7 @@ coroutine frame (`b4c7d6f`).
 - `test/stdexec_interop_test.cpp`: the groups, the pipeline environment, each library tool against its standard
   counterpart, and the cancellation point as a sender (needs stdexec).
 - `bench/context_bench.cpp`, `bench/cancel_bench.cpp`, `bench/group_bench.cpp`, `bench/interface_bench.cpp`,
-  `bench/halo_check.cpp`: the measurements.
+  `bench/halo_check.cpp`, `bench/logic_bench.cpp`: the measurements.
 - `bench/rejected_variant_a/`: variant A, for comparison only.
 
 [ce-1-context]: https://godbolt.org/z/EaYTYG9rd
