@@ -3,12 +3,14 @@
 Part of [Coroutine context and the stopped completion](README.md).
 
 For the authors of a task type. The goal is that users can write their logic in coroutines and the control flow in
-senders, and lose nothing against the same logic written with senders. This page says what a task type adds to adopt
-the proposal, what it gains, and how it keeps its two costs, the stop and the frame allocation, small. There are two
-stages. In the first, the coroutines only await other coroutines and plain awaitables, and the proposed features are
-used as they are. In the second, they also await senders and are awaited by them. That stage needs no new feature, but
-C++26's default path between coroutines and senders makes a group of coroutines take up to 2.8 times as long, and this
-page recommends how to remove that cost.
+senders, and lose as little as possible against the same logic written with senders. This page says what a task type
+adds to adopt the proposal, what it gains, and how it keeps its two costs, the stop and the frame allocation, small.
+There are two stages. In the first, the coroutines only await other coroutines and plain awaitables, and the proposed
+features are used as they are. In the second, they also await senders and are awaited by them. That stage needs no new
+feature, and its main recommendations, a task that is a sender and a shared stop token type, work in C++26 as well;
+`std::execution::task` already follows the most important one, being a sender itself. They matter for a library whose
+task type is not yet a sender. In `mp_coro`, before they were applied, a group of tasks took up to 2.8 times as long as
+`mp_coro`'s own group.
 
 `mp_coro` is the reference implementation. Its `task<T>`, groups and bridge to stdexec 0.11 are where every
 recommendation here was tried, and every number comes from [Measurements](measurements.md).
@@ -35,27 +37,27 @@ its call sites do not change.
 
 ### What it gains
 
-- **The frame allocator reaches every callee, with nothing at the call sites and no thread-local.** It is as fast as
+- The frame allocator reaches every callee, with nothing at the call sites and no thread-local. It is as fast as
   `allocator_arg_t` and a thread-local slot, within about a nanosecond: 11 to 13 ns per call, against 20 to 32 ns from
   the global heap, with no global allocation in the whole chain.
-- **A dropped context can be a compile error.** A task type that requires the parameter (a `static_assert` in the
+- A dropped context can be a compile error. A task type that requires the parameter (a `static_assert` in the
   promise constructor, or the *Mandates* of `frame_context_promise`) rejects a coroutine declared without it ([Compiler
   Explorer][ce-6-error-missing-context]), and the language rejects a plain function that uses the default argument.
-- **A stop costs what a returned value costs.** A stop through a chain of 64 coroutines takes 1.8 µs, about the same as
-  completing it with a value, and as an `error_code` returned and checked at every level. No level has code for it. An
-  exception through the same chain takes 38 times as long.
-- **A cancellation point costs nothing measurable** when no stop has been requested, with or without a live token.
-- **Coroutines of other libraries that adopt the proposal** pass the context and the stopped completion to and from this
+- A stop costs what a returned value costs, as with `unhandled_stopped()`. A stop through a chain of 64 coroutines takes
+  1.8 µs, about the same as completing it with a value, and no level has code for it. Resuming and unwinding each body
+  costs no more than destroying it from outside.
+- A cancellation point costs nothing measurable when no stop has been requested, with or without a live token.
+- Coroutines of other libraries that adopt the proposal pass the context and the stopped completion to and from this
   one, `std::execution::task` included once it adopts it.
-- **The language adds no bytes to a frame.** The promise stores what the task type needs: in `mp_coro`, the resource
+- The language adds no bytes to a frame. The promise stores what the task type needs: in `mp_coro`, the resource
   pointer, the stop token and a stopped flag.
 
 ### Keep the frame allocation cheap
 
 A frame allocation is the cost of a coroutine that a sender pipeline the compiler sees in full does not pay (see [The
-same logic as coroutines and as senders](measurements.md#the-same-logic-as-coroutines-and-as-senders)). Per call, a
-coroutine took 18 to 20 ns with its frame from the global heap, 10 to 13 ns from an arena as the caller's context, and
-6 to 8 ns where the compiler elided the frame. Senders type-erased per function, as code compiled separately needs
+same logic as coroutines and as senders](measurements.md#the-same-logic-as-coroutines-and-as-senders)). Per call,
+`mp_coro::task` took 18 to 20 ns with its frame from the global heap, 10 to 13 ns from an arena as the caller's context,
+and 6 to 8 ns where the compiler elided the frame. Senders type-erased per function, as code compiled separately needs
 them, took 54 to 74 ns.
 
 - **Give the root an arena or a pool.** With the caller's context, every frame of the chain comes from the resource the
@@ -66,7 +68,7 @@ them, took 54 to 74 ns.
   tree of inlinable calls, and no frame of `std::execution::task` in the same tree. GCC 15 elides none. So check it
   with the task type and the compilers that matter: count the allocations of an inlinable tree of calls.
 - **Allocate only where a frame lives on.** A coroutine that is spawned or returned outlives its caller and cannot be
-  elided. That is where the context matters most.
+  elided.
 
 ### Choices left to the task type
 
@@ -101,7 +103,8 @@ allocator built from its context's resource.
 
 A library can get the same behavior without the language features, and `mp_coro` does: with the macros
 `MP_CORO_LANG_COROUTINE_CONTEXT` and `MP_CORO_LANG_AWAIT_STOPPED` set to `0` it emulates both on any C++23 compiler. The
-emulation is not a step towards adoption. It is what every library and its users pay if the features are not accepted:
+emulation is not a step towards adoption. It shows what a library pays for the same semantics, a stopped body that
+leaves its scopes itself, without the language features:
 
 | Language feature | What a library does without it | What is lost |
 | --- | --- | --- |
@@ -110,24 +113,26 @@ emulation is not a step towards adoption. It is what every library and its users
 | `return_stopped()`, then leaving the body | the wrapper calls `return_stopped()` and throws an exception that `unhandled_exception()` recognizes | a `catch (...)` in the body is entered by a stop |
 | ill-formed without `return_stopped()` | a task's `await_resume()` throws in a coroutine that does not check `await_stopped()` | the compile error becomes a run-time error |
 
-The emulation keeps the semantics of the feature, a body that leaves its scopes itself, and the only way a library can
-make a resumed body leave them is an exception. A stop then costs what an exception costs: about 100 times as much as
-with the feature for one level, and 48 times for a chain of 64. A library that gives the semantics up and ends a stopped
-coroutine from outside with `unhandled_stopped()`, as `std::execution::task` does, needs no exception and is as fast as
-the feature ([measurements](measurements.md#cancellation-allocation-and-the-boundary-with-senders)). Every other
-exception that leaves a task is rethrown once more per level, which more than doubles its cost. `when_any` of 16
-operations, which stops the losers, takes 21 µs instead of 1.3 µs. The paths without a stop or an exception are within 7
-percent of the language build (see [Without the language features](measurements.md#without-the-language-features)).
+The only way a library can make a resumed body leave its scopes is an exception, so in the emulation a stop costs what
+an exception costs: about 100 times as much as with the feature for one level, and 48 times for a chain of 64. That is
+the price of the semantics, not of C++26 as it is. A library that gives the semantics up and ends a stopped coroutine
+from outside with `unhandled_stopped()`, as `std::execution::task` does, needs no exception and is as fast as the
+feature ([measurements](measurements.md#cancellation-allocation-and-the-boundary-with-senders)); its stopped bodies
+never run again. In the emulation every other exception that leaves a task is rethrown once more per level, which more
+than doubles its cost, and `when_any` of 16 operations, which stops the losers, takes 21 µs instead of 1.3 µs. The paths
+without a stop or an exception are within 7 percent of the language build (see [Without the language
+features](measurements.md#without-the-language-features)).
 
 ## Stage 2: coroutines with senders
 
 C++26 already has every protocol this stage uses: `as_awaitable` makes a sender awaitable, `connect-awaitable` makes an
 awaitable a sender, and the stop token and the allocator travel through `get_env`. The proposal adds the stopped
-completion to the first two (see [`std::execution`](execution.md)). What remains is cost. A coroutine that awaits a
-standard algorithm over coroutines crosses the boundary twice: each coroutine becomes a sender, and the algorithm
-becomes an awaitable again. Through a generic bridge, one more coroutine frame per operation, `stdexec::when_all` of 16
-tasks took 1044 ns against 378 ns for `mp_coro`'s own group. If that cost stayed, every coroutine library would need its
-own copy of every algorithm, as Capy has.
+completion to the first two (see [`std::execution`](execution.md)). What remains is cost, for a task type that is not a
+sender. A coroutine that awaits a standard algorithm over such tasks crosses the boundary twice: each task becomes a
+sender through a bridge with a coroutine frame per operation, as `connect-awaitable` has, and the algorithm becomes an
+awaitable again. Through `mp_coro`'s earlier bridge of that kind, `stdexec::when_all` of 16 tasks took 1044 ns, against
+378 ns for `mp_coro`'s own group. If that cost stayed, every coroutine library would need its own copy of every
+algorithm, as Capy has.
 
 The recommendations below remove it. With the first two, `std::execution`'s algorithms over tasks cost what native
 groups cost:
@@ -189,9 +194,8 @@ receiver's `get_allocator`. In `mp_coro` that is `as_sender([x](frame_context c)
 Awaited through the generic sender-awaitable, any sender connects a receiver, suspends the coroutine and resumes it from
 inside `start()`. In `std::execution::task`, `affine` also reschedules it. A sender that completes where it starts, such
 as [a cancellation point](proposal.md#a-cancellation-point), avoids both with a member `as_awaitable(p)` that gives an
-awaiter that does not suspend, and a member `affine()` that returns the sender itself ([\[exec.affine\]] p5). For the
-cancellation point that took 2.9 ns instead of 5.3 ns in `mp_coro::task`, and instead of 201 ns in
-`std::execution::task`.
+awaiter that does not suspend, and a member `affine()` that returns the sender itself ([\[exec.affine\]] p5). This works
+in C++26 as well, with a promise that has only `unhandled_stopped()`.
 
 ### Do not duplicate the algorithms
 
@@ -206,7 +210,7 @@ complexity today.
 The standard compositions of the other tools, such as `stopped_as_optional`, `sync_wait` and `spawn`, over a task that
 is a sender take 1.0 to 2.8 times as long as `mp_coro`'s own tools (see [Measurements](measurements.md#results)). The
 remaining difference is in the standard adaptors themselves: `sync_wait` runs a `run_loop`, and `spawn` needs an async
-scope. It is no longer at the boundary between coroutines and senders.
+scope. The difference is no longer at the boundary between coroutines and senders.
 
 [ce-6-error-missing-context]: https://godbolt.org/z/sdPbnhefj
 [\[exec.affine\]]: https://eel.is/c++draft/exec.affine

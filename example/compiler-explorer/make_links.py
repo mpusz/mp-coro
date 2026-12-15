@@ -44,7 +44,7 @@ DOCS = HERE.parent.parent / "docs" / "coroutine-context"
 COMPILER = "clang_coroutine_context"  # the Clang prototype on Compiler Explorer
 OPTIONS = "-std=c++23 -O3"
 LIBS = [{"name": "mp-coro", "ver": "feature-coroutine-context"}]
-EXTRA_LIBS = {"7-stdexec": [{"name": "stdexec", "ver": "trunk"}]}
+EXTRA_LIBS = {"7-stdexec": [{"name": "stdexec", "ver": "0110"}]}
 FONT = {"fontScale": 16, "fontUsePx": True}
 FILTERS = {
     "binaryObject": False, "binary": False, "execute": False, "intel": True, "demangle": True,

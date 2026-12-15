@@ -1,8 +1,8 @@
 # Alternatives set aside
 
-Part of [Coroutine context and the stopped completion](README.md). The first four sections are designs for the
-standard that were considered and not proposed, with the reasons. The comparison with Capy and Corosio sets a task type
-that adopts the proposal against an existing design.
+Part of [Coroutine context and the stopped completion](README.md). The first four sections are designs for the standard
+that were considered and not proposed, with the reasons. The comparison with Capy sets a task type that adopts the
+proposal against an existing design.
 
 The section on a cancellation point at every `co_await` also says what a task type may do on its own.
 
@@ -21,7 +21,7 @@ one line that changes in every coroutine. Making the parameter implicit is tempt
   context, so `task<int> middle_twice(int x) { return middle(2 * x); }` passes it on. A call through a function pointer,
   `std::invoke` or `std::function<task<int>(int)>` passes it too, which a default argument cannot do.
 
-We do not know how to make it work well, because there are cases where it cannot work:
+It cannot work in these cases:
 
 - **A function that returns something holding tasks has no hidden parameter.** `std::optional<task<int>>`,
   `std::vector<task<int>>`, a struct with a task member and a view all hold tasks, but "holds a task" cannot be defined,
@@ -70,8 +70,7 @@ to a coroutine declaration before its first use, so that the user writes only:
 Even with that capability, it gives less than the implicit parameter, and it does not replace either language feature:
 
 - **It still needs `std::current_coroutine_context()`.** The injected default argument must name the caller's context at
-  the call site, and only the language feature does that. Reflection changes how the declaration is spelled, not what it
-  means.
+  the call site, and only the language feature does that.
 - **It keeps the limits of a default argument.** Default arguments do not survive a function pointer, `std::function` or
   `std::invoke`, so there the user has to pass a parameter they never wrote. An error message and IDE signature help
   also show `leaf(int, frame_context)` where the source shows `leaf(int)`. The implicit parameter is keyed on the return
@@ -87,7 +86,7 @@ Even with that capability, it gives less than the implicit parameter, and it doe
 
 A coroutine body needs no name for the injected parameter: `std::current_coroutine_context()` written directly in a
 coroutine body is that coroutine's context. The ABI is that of the explicit form: an ordinary parameter, added to each
-function that adopts it. So reflection only saves typing. Only a language feature can make the parameter disappear.
+function that adopts it. So reflection only saves typing.
 
 A hook on the task type (an annotation on the class that names a metafunction the compiler calls for every function
 declared with that class as its return type) would remove the per-declaration annotation too. But it would be a new
@@ -101,9 +100,9 @@ language feature, and it would also:
 - make overrides stop matching: a virtual function declared where the hook was not visible and its override declared
   where it was have different parameter lists.
 
-Restricted until it works, it becomes [the implicit parameter](#an-implicit-context-parameter), with the same cases
-where it cannot work and the same open questions, and its convention would be written by each library instead of by the
-standard, so a library could change the signatures of functions it did not write.
+Restricted to the cases where it works, it is [the implicit parameter](#an-implicit-context-parameter), with the same
+cases where it cannot work and the same open questions, and its convention would be written by each library instead of
+by the standard, so a library could change the signatures of functions it did not write.
 
 ## The frame hook (variant A)
 
@@ -116,7 +115,8 @@ counting that a new entry in the frame would break the ABI:
   frame or adaptor above it can;
 - in draft [D4471R0], "stopped" is the outcome of one await, and the body of an asynchronous function passes it on as
   its own completion. An awaiter that reports a stop under this proposal means the same;
-- the destructors run when the frame is destroyed from outside, by the hook or by the owner, never from the body.
+- the frame is destroyed from outside, by the hook or by the owner, so no body is left to run a later `stopped { }`
+  block or asynchronous cleanup in.
 
 The choice rests on these differences in what the user can do, and speed is not part of it. How the speed of the two
 designs is compared is in [Measurements](measurements.md#variant-a-compared-in-the-compiler).
@@ -143,7 +143,7 @@ That gain is smaller than what it costs:
 - **The languages that do it need a way out.** Python has `asyncio.shield` and Kotlin `withContext(NonCancellable)`,
   above all for cleanup code that has to await. The user then marks where a stop must not happen.
 - **A mistake becomes a correctness bug.** A forgotten explicit cancellation point only delays a stop, while a forgotten
-  opt-out of an implicit one corrupts state.
+  opt-out of an implicit one can break an invariant.
 
 The language features leave the choice to the task type. They say what happens when an awaiter reports a stop, and the
 task type decides which awaiters report one. A task type that wants a cancellation point at every `co_await` wraps every
@@ -156,7 +156,7 @@ nothing away from such a task type. A task that should not start once a stop has
 awaiter in the parent: it checks the token before it resumes the child and, if a stop has been requested, does not
 resume it and reports the stop itself. The child's frame is then destroyed before its body runs.
 
-## Compared with Capy and Corosio
+## Compared with Capy
 
 A task type that adopts the proposal, against Capy. The names in the right column (`sync_await`, `stopped_as_optional`)
 are those of the reference implementation; any task type that adopts the proposal has the same behavior under its own
@@ -189,8 +189,7 @@ Capy sources read at `cppalliance/capy` `b2c6d83` (2026-12-09).
 
 Capy's own `early-quitter` example shows that exception-free stopping is wanted, and what a library pays for it: an
 extra frame per level and a conversion back to a value. It never resumes a stopped body, so it is [the frame hook
-(variant A)](#the-frame-hook-variant-a) built in a library. Resuming the body and leaving it without an exception is
-what only the language feature can do.
+(variant A)](#the-frame-hook-variant-a) built in a library.
 
 [P2996]: https://wg21.link/p2996
 [P3096]: https://wg21.link/p3096

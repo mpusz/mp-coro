@@ -17,8 +17,9 @@ thread-local](README.md#why-not-allocator_arg_t-or-a-thread-local)).
 - **[\[support.coroutine\]]**: like `std::source_location::current()`, in a default argument it is evaluated at the call
   site. There it is `promise.context()` of the coroutine that encloses the call, converted to the parameter's type.
   Written directly in a coroutine body it is that coroutine's `promise.context()`.
-- Evaluated where no coroutine encloses it, it is **ill-formed**, so a context is never lost silently. Only the use is
-  checked: a plain function may declare the parameter with this default and pass on what it receives
+- Evaluated where no coroutine encloses it, it is **ill-formed**, so a call outside a coroutine that relies on the
+  default never loses the context silently. Only the use is checked: a plain function may declare the parameter with
+  this default and pass on what it receives
   (`task<int> middle_twice(int x, frame_context ctx = std::current_coroutine_context())`), and a root (`main`, a
   callback, a coroutine of another type) passes a context of its own.
 - **[\[dcl.fct.def.coroutine\]]**: the optional promise member `context()`.
@@ -37,8 +38,8 @@ wording in [Wording notes](#wording-notes).
   `return_stopped()` instead of `return_value()` or `return_void()`, leaves every live scope as `co_return` does, and
   goes on to `final_suspend`. No handler of the body sees the stop. A destructor that throws on the way out calls
   `std::terminate`.
-- An awaiter that cannot stop declares no `await_stopped()`, or a `static constexpr` one that returns `false`. Then no
-  check is generated. Every other awaiter may stop.
+- An awaiter that cannot stop through `await_stopped()` declares no `await_stopped()`, or a `static constexpr` one that
+  returns `false`. Then no check is generated. Every other awaiter may stop.
 - **[\[dcl.fct.def.coroutine\]]**: the optional promise member `return_stopped()`, non-throwing. Awaiting an awaiter
   that may stop in a coroutine whose promise has no `return_stopped()` is **ill-formed**, for the same reason as a
   missing context. Such a coroutine awaits through an adaptor that handles the stop and whose awaiter cannot stop (in
@@ -52,8 +53,9 @@ coroutine unwinds and completes as stopped. At `final_suspend` it transfers to i
 parent's task awaiter reads the stop from the child's promise, so the parent unwinds in the same way, and so on up.
 
 There is no new member of `std::coroutine_handle<>` (see [Nothing that compiles today changes
-meaning](#nothing-that-compiles-today-changes-meaning)). A leaf that holds only a `std::coroutine_handle<>` can signal a
-stop, because it only needs `resume()`.
+meaning](#nothing-that-compiles-today-changes-meaning)). A leaf that holds only a `std::coroutine_handle<>` signals a
+stop with nothing stored beside the handle, through the same `resume()` as a value. Today it has to capture the promise
+type at `await_suspend` and take a second path.
 
 The examples are in [The stopped completion](README.md#the-stopped-completion), and the
 details for the wording in [Wording notes](#wording-notes).
@@ -107,11 +109,10 @@ framework's context converts only to its own.
 
 ### `frame_context_promise`, a candidate for a separate library-only proposal
 
-A candidate for a separate, library-only proposal. It finds the parameter, allocates the frame with the resource in a
-footer, and gives `context()`. Every framework would write it the same way. The precedent is
-`std::execution::with_awaitable_senders`, a public base class for authors of promise types. In `mp_coro` it is public
-for this reason. The footer is an implementation detail that a proposal would not specify. The same promise allocates
-and frees a frame, so a footer is never read by another framework.
+It finds the parameter, allocates the frame with the resource in a footer, and gives `context()`. Every framework would
+write it the same way. The precedent is `std::execution::with_awaitable_senders`, a public base class for authors of
+promise types. In `mp_coro` it is public for this reason. The footer is an implementation detail that a proposal would
+not specify. The same promise allocates and frees a frame, so a footer is never read by another framework.
 
 Its constructor would have *Mandates* rather than *Constraints*. When no promise constructor takes the coroutine's
 parameters, [\[dcl.fct.def.coroutine\]] falls back to default-constructing the promise. With a constraint, the compiler
@@ -151,9 +152,11 @@ operation, as with `allocator_arg_t`, where every frame keeps a copy of the allo
 (`a_frame_may_outlive_the_operation_that_allocated_it`). A resource that the user names, as in `frame_context{&arena}`,
 has to outlive the frames, as with `std::pmr::polymorphic_allocator`.
 
-What is proposed is the conversion as one library facility: an owning object made from an allocator that gives a
-`frame_context`. Without it in the standard, every framework that creates coroutines in `connect` writes its own. In
-`mp_coro` it is `detail::frame_resource<Alloc>`, over the adapter `detail::counted_allocator_resource<Alloc>`, in
+The proposal adds the conversion as one library facility: an owning object made from an allocator that gives a
+`frame_context`. Without it in the standard, every framework that creates coroutines in `connect` writes its own. It is
+a cost of the design: with `allocator_arg_t` the receiver's allocator is passed to the coroutine as it is, and only a
+single context type for every allocator needs the adapter. In `mp_coro` it is `detail::frame_resource<Alloc>`, over the
+adapter `detail::counted_allocator_resource<Alloc>`, in
 [`experimental/stdexec.h`](../../src/include/mp-coro/experimental/stdexec.h).
 
 ### Whether an awaitable may stop
@@ -196,10 +199,12 @@ task<result> process(std::span<const item> items, frame_context = std::current_c
 
 In a coroutine with `unhandled_stopped()`, C++26 can write it as `if ((co_await
 read_env(get_stop_token)).stop_requested()) co_await just_stopped();`. That is two statements at every place, and
-`std::execution::task` reschedules both awaits through `affine`.
+`std::execution::task` reschedules both awaits through `affine`. In a pipeline stdexec has
+`exec::unless_stop_requested(sndr)`.
 
-The proposed object is cheap in every coroutine, because it is also a sender with two members that
-[\[exec.as.awaitable\]] and [\[exec.affine\]] already look for:
+The object needs no language feature, and it is proposed as a library facility only. It is cheap in every coroutine, in
+C++26 as well, because it is also a sender with two members that [\[exec.as.awaitable\]] and [\[exec.affine\]] already
+look for:
 
 - a member `as_awaitable(p)`, which gives an awaiter that reads the stop token of the awaiting promise and does not
   suspend unless a stop has been requested: with `return_stopped()` it reports the stop through `await_stopped()`, and
@@ -207,14 +212,13 @@ The proposed object is cheap in every coroutine, because it is also a sender wit
 - a member `affine()`, which returns the object itself, because it completes where it starts.
 
 As a generic sender it would connect a receiver, suspend the coroutine and resume it from inside `start()` at every
-cancellation point, and in `std::execution::task` it would also be rescheduled. It takes 2.9 ns with the two members
-and 5.3 ns without them in `mp_coro::task`, and 201 ns without them in `std::execution::task`.
+cancellation point, and in `std::execution::task` it would also be rescheduled.
 
 In a pipeline the same object completes with `set_stopped()` if a stop has been requested through the receiver's
-environment, and with `set_value()` otherwise. That use is rare. `then` does not read the stop token, so `just() |
-then(f)` calls `f` even after a stop, and `stop_if_requested | then(f)` does not. stdexec's
-`exec::unless_stop_requested(sndr)` already does this for a pipeline. The sender interface is proposed because the
-object needs it anyway for `as_awaitable` and `affine()`, not as a new pipeline algorithm.
+environment, and with `set_value()` otherwise. `then` does not read the stop token, so `just() | then(f)` calls `f` even
+after a stop, and `stop_if_requested | then(f)` does not. stdexec's `exec::unless_stop_requested(sndr)` already does
+this for a pipeline. The sender interface is proposed because the object needs it anyway for `as_awaitable` and
+`affine()`, not as a new pipeline algorithm.
 
 ## Against C++26
 
@@ -288,13 +292,14 @@ Each with the answer we propose.
 Not part of this proposal, and to be proposed separately, because it has to be fixed whatever happens to this one.
 [\[dcl.fct.def.coroutine\]] says that when `destroy()` is called on a suspended coroutine, "control in the coroutine is
 considered to be transferred out of the function". It does not say what happens when a destructor run by that transfer
-throws. GCC 15 and Clang treat the handlers of the coroutine's body as active: a `catch` that encloses the suspend
-point catches the exception inside `destroy()`, and the body goes on running in a frame that is being destroyed. In a
+throws. GCC 15 and Clang treat the handlers of the coroutine's body as active: a `catch` that encloses the suspend point
+catches the exception inside `destroy()`, and the body goes on running in a frame that is being destroyed. In a
 coroutine of plain C++20 the body runs to its end, and `destroy()` then returns normally. In `std::execution::task`,
-whose `unhandled_stopped()` destroys the frame, stdexec crashes. Today every coroutine type that destroys suspended
-coroutines (a generator left before its end, a task that is cancelled, every `std::execution::task` that stops) has
-this undefined behavior. The fix we propose is that such an exception calls `std::terminate`, as on the stop path
-above. A draft of the core issue, with the program and the suggested wording, is in [cwg-destroy.md](cwg-destroy.md).
+whose `unhandled_stopped()` destroys the frame, stdexec crashes. Every coroutine type that destroys suspended coroutines
+(a generator left before its end, a task that is cancelled, every `std::execution::task` that stops) can meet this case,
+and the wording does not say what happens. The fix we propose is that such an exception calls `std::terminate`, as on
+the stop path above. A draft of the core issue, with the program and the suggested wording, is in
+[cwg-destroy.md](cwg-destroy.md).
 
 ## Later
 

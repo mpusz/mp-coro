@@ -30,8 +30,9 @@
 // A. Creation-time context: a chain of `depth` nested `co_await f(...)` calls, every coroutine `noinline`
 //    (separately compiled), with each allocation channel. Reported: ns per coroutine call and global-heap
 //    allocations per chain.
-// B. Cancellation: the same chain whose leaf observes a stop. Today's way (an exception, rethrown at every level)
-//    against the "stopped" completion (no exception, frames destroyed by their owners).
+// B. Cancellation: the same chain whose leaf observes a stop. A stop as an exception, rethrown at every level (about
+//    what a library pays for a body that unwinds itself without the language features), against the "stopped"
+//    completion (no exception). The baseline of C++26 as it is, `unhandled_stopped()`, is measured in cancel_bench.
 // C. The price of cancellation support on the happy path: the chain with `co_await stop_if_requested` in every frame,
 // no stop. E. Frame sizes of the chains of A (bytes per frame, as allocated, including the 8-byte resource footer).
 

@@ -24,8 +24,7 @@ The examples of these documents run on Compiler Explorer, with the compiler `cla
   ([source](../../example/compiler-explorer/6-error-missing-context.cpp)): a task coroutine without a `frame_context`
   parameter does not compile (`mp_coro` only).
 - [7-stdexec][ce-7-stdexec] ([source](../../example/compiler-explorer/7-stdexec.cpp)): [a stop that crosses senders and
-  coroutines](execution.md#a-stop-across-senders-and-coroutines). It needs stdexec on Compiler Explorer, and the
-  link works only after stdexec is available there.
+  coroutines](execution.md#a-stop-across-senders-and-coroutines). It uses stdexec 0.11.0 on Compiler Explorer.
 
 Each example is also a test of `example/compiler-explorer/CMakeLists.txt`. A link embeds its source, so after a change
 to an example `make_links.py` makes the links again.
@@ -96,7 +95,8 @@ For AddressSanitizer and UndefinedBehaviorSanitizer, a second profile includes t
 `-fsanitize=address,undefined` to `tools.build:cxxflags`, `exelinkflags` and `sharedlinkflags`. ASan found two
 pre-existing lifetime bugs in `mp_coro`, fixed on `main` before this branch: `sync_await` returned a reference into the
 frame it had just destroyed (`1827694`), and `make_task` and `when_all` kept a reference to a temporary awaitable in the
-coroutine frame (`b4c7d6f`).
+coroutine frame (`b4c7d6f`). On this branch it also found a stop source that `when_all` destroyed while its
+`request_stop()` still ran (see [the stop token type](adopting.md#choices-left-to-the-task-type)).
 
 ## Files
 
@@ -124,4 +124,4 @@ coroutine frame (`b4c7d6f`).
 [ce-4-error-not-a-coroutine]: https://godbolt.org/z/4f7brxacW
 [ce-5-error-no-return-stopped]: https://godbolt.org/z/enx6K6x7r
 [ce-6-error-missing-context]: https://godbolt.org/z/sdPbnhefj
-[ce-7-stdexec]: https://godbolt.org/z/resq5r58h
+[ce-7-stdexec]: https://godbolt.org/z/zPre7cEGY

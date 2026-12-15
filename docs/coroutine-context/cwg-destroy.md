@@ -58,7 +58,7 @@ int main()
 }
 ```
 
-Output with GCC 15 and Clang (trunk), at `-O0` and `-O2`:
+Output with GCC 13 and 15, and Clang 18 and trunk, at `-O0` and `-O2`:
 
 ```text
 catch in the body: runs inside destroy()
@@ -70,8 +70,36 @@ The body runs to its end for a coroutine that its owner asked to destroy. In std
 `unhandled_stopped()` destroys the coroutine this way when an awaited sender completes with `set_stopped()`, and the
 same program shape crashes.
 
-The case is not exotic. Every coroutine type that destroys suspended coroutines meets it: the generator of the
-example in [\[dcl.fct.def.coroutine\]] p10, left before its end; a task that is cancelled by destroying it; and every
+The same program shape with stdexec 0.11.0 ends in a segmentation fault with GCC 13 and Clang 18, at `-O0` and `-O2`.
+Without the throwing destructor it prints `stopped`:
+
+```cpp
+#include <stdexec/execution.hpp>
+#include <cstdio>
+#include <stdexcept>
+struct throws_on_exit { ~throws_on_exit() noexcept(false) { throw std::runtime_error("dtor"); } };
+struct no_affinity_env { using start_scheduler_type = stdexec::inline_scheduler; };
+stdexec::task<int, no_affinity_env> f()
+{
+  try {
+    throws_on_exit g;
+    co_await stdexec::just_stopped();
+    std::puts("resumed");
+  } catch (...) {
+    std::puts("catch in the body: runs inside destroy()");
+  }
+  std::puts("after the try: the body goes on after destroy()");
+  co_return 1;
+}
+int main()
+{
+  auto r = stdexec::sync_wait(f());
+  std::puts(r ? "value" : "stopped");
+}
+```
+
+Every coroutine type that destroys suspended coroutines can meet it: the generator of the example in
+[\[dcl.fct.def.coroutine\]] p10, left before its end; a task that is cancelled by destroying it; and every
 `std::execution::task` that is stopped.
 
 ## Suggested resolution

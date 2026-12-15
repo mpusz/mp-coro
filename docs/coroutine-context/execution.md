@@ -3,30 +3,34 @@
 Part of [Coroutine context and the stopped completion](README.md).
 
 Senders are good at asynchronous control flow, and coroutines at the logic between the asynchronous steps (see the
-[README](README.md)). This page says what the proposal gives `std::execution` so that both work together at no loss.
+[README](README.md)). This page says what the proposal gives `std::execution` so that both work together.
 
 `std::execution` already treats coroutines as one kind of asynchronous operation: `as_awaitable` makes a sender
 awaitable, `connect-awaitable` makes an awaitable a sender, and `std::execution::task` is a coroutine that is a sender.
-What it lacks is what the language lacks: a coroutine cannot complete as stopped, and a frame allocator does not reach
-a callee by itself. The proposal gives `std::execution`:
+It lacks what the language lacks: a coroutine completes as stopped only by being destroyed from outside, and a frame
+allocator does not reach a callee by itself. The proposal gives `std::execution`:
 
-- **One stopped completion for senders and coroutines.** An awaited sender that completes with `set_stopped()` resumes
-  the coroutine, which leaves its scopes and completes as stopped. Today its body never runs again and its frame is
-  destroyed from outside. So a stop crosses any mix of senders and coroutines, and every coroutine on the way unwinds
-  itself, which a later `stopped { }` block and asynchronous cleanup need.
-- **A compile error for every awaiter that may stop** in a coroutine that cannot complete as stopped, not only for
-  senders.
+- **A sender's stop unwinds a coroutine as any other stop does**, for a promise with `return_stopped()`. An awaited
+  sender that completes with `set_stopped()` resumes the coroutine, which leaves its scopes and completes as stopped, as
+  it does when any other awaiter reports a stop. Today `set_stopped()` calls `unhandled_stopped()`, and the frame is
+  destroyed from outside. The speed and the order of the destructors stay the same (see [What changes in
+  behavior](#stdexecutiontask-adopts-the-proposal)); what changes is that the body runs on the way out, which a later
+  `stopped { }` block and asynchronous cleanup need.
+- **An awaiter that is not a sender can report a stop through a protocol the compiler checks.** Today a sender reports
+  it through `as_awaitable`, and any other awaiter only by calling `unhandled_stopped()` itself, which needs
+  `std::coroutine_handle<Promise>` and which no language rule checks: each awaiter checks the member itself, or not. A
+  promise without `unhandled_stopped()` fails only for a sender, from inside the sender-awaitable.
 - **A frame allocator for `std::execution::task` without `allocator_arg_t`** at every signature and call.
-- **Coroutines created in `connect`** with frames from the receiver's allocator, through [a context from an
-  allocator](proposal.md#a-context-from-an-allocator).
-- **A simpler task implementation.** A promise records a stop in a flag, and the compiler passes it up the chain. No
-  promise forwards it to its own receiver from `unhandled_stopped()`.
-- **A cancellation point that costs nothing in a coroutine**, also in `std::execution::task`: 2.9 ns, where the generic
-  sender-awaitable and `affine` take 201 ns.
 
-The wording of `std::execution` changes only by additions: a branch of `as_awaitable`, a member of
+A cancellation point and a task type that is a sender also appear on these pages. Neither needs the language features,
+and both work in C++26, so neither is a gain of the language features. The cancellation point is proposed as a library
+facility ([A cancellation point](proposal.md#a-cancellation-point)). A task type that is a sender is a recommendation
+for library authors ([Adopting the proposal](adopting.md)).
+
+The wording of `std::execution` changes mostly by additions: a branch of `as_awaitable`, a member of
 `connect-awaitable-promise`, two members of `std::execution::task`'s promise, and one more parameter its `operator new`
-recognizes.
+recognizes; the exceptions are that `final_suspend()` of `connect-awaitable-promise` completes with `set_stopped()`
+instead of calling `terminate()`, and that the semantic requirements of `as_awaitable` gain the stopped behavior.
 
 ## How the proposal maps onto `std::execution`
 
@@ -53,10 +57,10 @@ such promise would need one.
 environment have no `set_stopped_t()`, the sender-awaitable's `await_stopped()` is a `static constexpr` `false`, and no
 check is generated.
 
-**Where the wording changes.** In the current draft (December 2026) the change is confined to the exposition-only
+**Where the wording changes.** In the current draft (December 2026) most of the change is in the exposition-only
 `sender-awaitable<Sndr, Promise>`: its receiver's `set_stopped` records the stop and resumes the continuation, and the
 class gets a stopped flag and `await_stopped()`, both only when `Promise` has `return_stopped()`. The cases of
-`as_awaitable` do not change. But [\[exec.snd.general\]] lets every standard sender provide its own
+`as_awaitable` do not change. But [\[exec.snd.expos\]] p2 lets every standard sender provide its own
 `sndr.as_awaitable(p)`, which `as_awaitable` takes first. The wording therefore also adds the stopped behavior to the
 semantic requirements of `as_awaitable`. A sender outside the standard library with its own `as_awaitable` keeps calling
 `unhandled_stopped()` until its author updates it, so a promise that adopts `return_stopped()` keeps
@@ -83,11 +87,11 @@ as today. When such a sender completes with `set_stopped()`, the new branch of `
 `await_stopped()`, and the coroutine completes as stopped. If its type is itself a sender, as `std::execution::task`
 is, that completion is `set_stopped()` to its receiver.
 
-[Run it on Compiler Explorer][ce-7-stdexec] ([source](../../example/compiler-explorer/7-stdexec.cpp)). This example
-needs stdexec on Compiler Explorer, and the link works only after stdexec is available there. In an `mp_coro::task` run
-as a sender, `co_await stdexec::just(40)` gives a value and `co_await stdexec::just_stopped()` completes the task as
-stopped, through an emulation of the new branch. A `std::execution::task` beside it shows the C++26 behavior. Both print
-the destructors in the same order and complete as stopped. What differs is who runs the cleanup.
+[Run it on Compiler Explorer][ce-7-stdexec] ([source](../../example/compiler-explorer/7-stdexec.cpp)). This example uses
+stdexec 0.11.0 on Compiler Explorer. In an `mp_coro::task` run as a sender, `co_await stdexec::just(40)` gives a value
+and `co_await stdexec::just_stopped()` completes the task as stopped, through an emulation of the new branch. A
+`std::execution::task` beside it shows the C++26 behavior. Both print the destructors in the same order and complete as
+stopped. The difference is that in `mp_coro::task` the body itself runs the destructors.
 
 ## `std::execution::task` adopts the proposal
 
@@ -114,23 +118,20 @@ task's `allocator_type`.
 completes the receiver with `set_stopped()`. After the adoption the coroutine is resumed and unwinds itself. The moment,
 the thread and the order of the destructors stay the same. Two things differ: the body runs again on the way out, which
 a later `stopped { }` block needs, and `final_suspend` runs. A destructor that throws on that path calls
-`std::terminate` (see [Open questions](proposal.md#open-questions)). Today the same throw is undefined behavior. The
-coroutine is being destroyed, but a `catch` in its body that encloses the object catches the exception, and the body
-goes on in a frame that no longer exists. In stdexec that crashes. This is a defect of the language, independent of
-this proposal (see [A destructor that throws while a coroutine is
+`std::terminate` (see [Open questions](proposal.md#open-questions)). For the same throw today the wording does not say
+what happens. GCC and Clang enter a `catch` in the body that encloses the object, and the body goes on in a frame that
+is being destroyed. In stdexec that crashes. This is a defect of the language, independent of this proposal (see [A
+destructor that throws while a coroutine is
 destroyed](proposal.md#related-a-destructor-that-throws-while-a-coroutine-is-destroyed)).
 
 ## Measured
 
-- **A stop through a chain** costs about 28 ns per level both in `std::execution::task`, where each frame is
-  destroyed from outside, and in `mp_coro::task`, which resumes each level and unwinds it. Resuming the body costs no
-  more than destroying it from outside.
-- **A frame from the caller's context** costs what one from `allocator_arg_t` costs, within about a nanosecond per call.
-- **A cancellation point** in `std::execution::task`: 2.9 ns as one object with `as_awaitable` and `affine()`, 201 ns as
-  a generic sender, which `affine` also reschedules.
-- **Standard algorithms over coroutines** cost what a coroutine library's own groups cost, when the task type is a
-  sender that needs no frame of its own and shares the stop token type. So a coroutine library needs no second copy of
-  the algorithms (see [Do not duplicate the algorithms](adopting.md#do-not-duplicate-the-algorithms)).
+- **A stop through a chain** costs about 28 ns per level both in `std::execution::task`, where each frame is destroyed
+  from outside, and in `mp_coro::task`, which resumes each level and unwinds it. Resuming the body costs no more than
+  destroying it from outside.
+- **A frame from the caller's context** costs what one from `allocator_arg_t` costs, within about a nanosecond per call,
+  measured on two different task types (see
+  [Measurements](measurements.md#cancellation-allocation-and-the-boundary-with-senders)).
 
 The numbers are in [Measurements](measurements.md).
 
@@ -144,15 +145,18 @@ The numbers are in [Measurements](measurements.md).
 - **Static allocators, if `frame_context` holds a `memory_resource*`.** A frame allocation through the context is a
   virtual call, where `allocator_arg_t` with a concrete allocator can be inlined. `allocator_arg_t` remains, so only the
   code that moves to the context loses this.
+- **An adapter for other allocators.** A receiver's allocator that is neither `std::allocator` nor a
+  `polymorphic_allocator` reaches a `frame_context` only through a reference-counted adapter (see [A context from an
+  allocator](proposal.md#a-context-from-an-allocator)). With `allocator_arg_t` the allocator is passed as it is.
 
 [^awaitable-sender]: The exposition-only concept `awaitable-sender`, which requires `unhandled_stopped()`, is defined in [\[exec.coro.util\]] but no longer used: [P3941R4] (Scheduler Affinity) rewrote the cases of `as_awaitable` without it, so the concept is used nowhere (reported as [cplusplus/draft#9468]). This dead definition is independent of this proposal.
 
-[ce-7-stdexec]: https://godbolt.org/z/resq5r58h
+[ce-7-stdexec]: https://godbolt.org/z/zPre7cEGY
 [\[exec.as.awaitable\]]: https://eel.is/c++draft/exec.as.awaitable
 [\[exec.connect\]]: https://eel.is/c++draft/exec.connect
 [\[exec.coro.util\]]: https://eel.is/c++draft/exec.coro.util
 [\[exec.get.await.adapt\]]: https://eel.is/c++draft/exec.get.await.adapt
-[\[exec.snd.general\]]: https://eel.is/c++draft/exec.snd.general
+[\[exec.snd.expos\]]: https://eel.is/c++draft/exec.snd.expos
 [P3570R2]: https://wg21.link/p3570r2
 [P3941R4]: https://wg21.link/p3941r4
 [cplusplus/draft#9468]: https://github.com/cplusplus/draft/issues/9468

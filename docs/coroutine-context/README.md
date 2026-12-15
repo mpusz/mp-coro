@@ -1,47 +1,53 @@
 # Coroutine context and the stopped completion
 
-C++26 standardizes `std::execution`, a model for asynchronous control flow: where work runs, how operations compose,
-and how they are cancelled. Senders do that well. Business logic is another matter: a sequence of steps, branches,
-loops, local variables, and cleanup when a scope ends. In a coroutine those are the statements of the language. In a
-sender pipeline each becomes an algorithm: `let_value` for a step that needs the result of the previous one, and more
-are being proposed for what a coroutine body gets from a pair of braces. [P3955R1] ("It's Scopes All the Way Down",
-Robert Leahy) brings scopes, with asynchronous construction and destruction of objects, to `std::execution` as
-senders. Each such algorithm is one more block to think about and to write, which makes such code verbose and hard to
-reason about. [P2849R0], which [P3955R1] cites, says it directly: "It is becoming apparent that all the sender/receiver
-features are language features being implemented in library." A coroutine has the scopes already. What it lacks is
-asynchronous destruction, which a resumed body can get later (see [Later](proposal.md#later)).
+C++26 standardizes `std::execution`, a model for asynchronous control flow: where work runs, how operations compose, and
+how they are cancelled. Senders do that well. Business logic is another matter: a sequence of steps, branches, loops,
+local variables, and cleanup when a scope ends. In a coroutine those are the statements of the language. In a sender
+pipeline each becomes an algorithm: `let_value` for a step that needs the result of the previous one, and more are being
+proposed for what a coroutine body gets from a pair of braces. [P3955R1] ("It's Scopes All the Way Down", Robert Leahy)
+brings scopes, with asynchronous construction and destruction of objects, to `std::execution` as senders. Each such
+algorithm is one more block to think about and to write, which makes such code verbose and hard to reason about.
+[P2849R0], which [P3955R1] cites, says it directly: "It is becoming apparent that all the sender/receiver features are
+language features being implemented in library." A coroutine has the scopes already. It lacks asynchronous destruction,
+which a resumed body can get later (see [Later](proposal.md#later)).
 
 Ian Petersen's [D4482R0] states the same goal: "Today a user has to choose between code that reads well and code with
 senders' cost model and semantics." It reaches it through a programme of steps built on asynchronous functions
-([D4471R0]), whose bodies are senders. This proposal removes the two costs below from the coroutines that C++ already
-has, so that every coroutine library and its users benefit, `std::execution::task` included.
+([D4471R0]), whose bodies are senders. This proposal works on the coroutines that C++ already has, so that every
+coroutine library and its users benefit, `std::execution::task` included.
 
-So we would like to write the logic in coroutines and the control flow in senders, and use both in one program. That
-works only if a coroutine does not cost much more than the same logic written with senders. How much more is
-acceptable depends on the domain: for most code a few nanoseconds per call are worth the readability, and where every
-nanosecond counts, senders stay the tool. Today a coroutine has two costs that a sender does not:
+So we would like to write the logic in coroutines and the control flow in senders, and use both in one program. Two
+things in C++26 stand in the way, and neither is a matter of speed. `std::execution::task` with its frames from the
+global heap takes about 22 to 24 ns per call in the trees of depth 4 and 8, against about 1 ns for a sender pipeline the
+compiler sees in full and 66 to 74 ns for senders type-erased at every function, which also allocate from the global
+heap ([measurements](measurements.md)). The two things are a matter of what the user writes and what the compiler
+checks:
 
-- **It cannot complete as stopped.** A stop either throws, or ends the coroutine from outside: `unhandled_stopped()` is
-  what [P2300R10] calls "a library extension of the coroutine promise interface". Only a promise that has it can await a
-  sender that may stop. After it, the coroutine's body never runs again and its frame is destroyed from outside. So
-  there is no place for a later language feature that runs code in the body on a stop, such as a `stopped { }` block
-  ([D4482R0]) or asynchronous cleanup ([P1662R0]).
-- **Every call allocates a frame, and its allocator has no good way in.** `promise_type::operator new` runs inside the
-  call `f(args)`, before anyone awaits the result. [P4127R0] shows that C++ gives the allocator only two
-  ways to get there: an `std::allocator_arg_t` parameter, which the standard uses, and a thread-local slot, which
-  [P4506R0] proposes to standardize. [Why neither is enough](#why-not-allocator_arg_t-or-a-thread-local).
+- **A stop is a library convention, and it never runs the body.** A coroutine completes as stopped only through
+  `unhandled_stopped()`, what [P2300R10] calls "a library extension of the coroutine promise interface". An awaiter can
+  use it only if it knows the promise type and the promise has the member, and for awaiters that are not senders no
+  language rule checks it: each awaiter checks the member itself, or not. After it the body never runs again and the
+  frame is destroyed from outside, as a sender pipeline destroys its operation states. That is cancellation as senders
+  do it, and it is enough for them, but it leaves no place for code in the body that runs on a stop, such as a
+  `stopped { }` block ([D4482R0]) or asynchronous cleanup ([P1662R0]).
+- **The frame allocator has to be carried by hand.** `promise_type::operator new` runs inside the call `f(args)`, before
+  anyone awaits the result. [P4127R0] shows that C++ gives the allocator only two ways to get there: an
+  `std::allocator_arg_t` parameter, which the standard uses, and a thread-local slot, which [P4506R0] proposes to
+  standardize. Both are fast; they cost at the call sites and in what goes wrong silently ([why neither is
+  enough](#why-not-allocator_arg_t-or-a-thread-local)).
 
-Both are also why coroutine libraries do not work together. Each decides them its own way, so when a coroutine of one
-library calls or awaits a coroutine of another, neither the caller's frame allocator nor a stopped completion crosses
+Coroutine libraries also decide both their own way. Capy, for example, reports a stop as an `error_code` and passes the
+frame allocator in a thread-local, and `std::execution::task` uses `unhandled_stopped()` and `allocator_arg_t`. When a
+coroutine of one library calls or awaits a coroutine of another, neither the caller's frame allocator nor a stop crosses
 the boundary unless both libraries follow the same convention.
 
-A library cannot remove either cost by itself. The callee's `operator new` can learn the caller's allocator only
-through a parameter or a thread-local. A library can make a resumed coroutine leave its scopes only by throwing, and
-every `catch (...)` on the way sees that.
+A library cannot close either gap by itself. The callee's `operator new` can learn the caller's allocator only through a
+parameter or a thread-local. A library can make a resumed coroutine leave its scopes only by throwing, and every `catch
+(...)` on the way sees that. Otherwise it can only destroy the frame from outside, as `unhandled_stopped()` does.
 
 This design proposes two language features, a few library additions, and changes to `std::execution` and
-`std::execution::task`. With them, the frame allocator and the stopped completion pass by one standard convention
-between coroutines of different libraries, `std::execution::task` included, and between coroutines and senders:
+`std::execution::task`. With them, the frame allocator and the stopped completion pass by a standard convention between
+coroutines of different libraries, `std::execution::task` included, and between coroutines and senders:
 
 - **The caller's context.** A coroutine can take its caller's context, such as a memory resource, in a default
   argument. A call from another coroutine does not have to pass it. Only the root of the chain, such as `main`, does.
@@ -49,20 +55,43 @@ between coroutines of different libraries, `std::execution::task` included, and 
   then leaves its scopes as `co_return` does, and the coroutine that awaits it does the same, up to the first adaptor
   that handles the stop.
 
-Neither feature makes a program slower than what C++26 already has. Measured in run time, a stop costs what
-`unhandled_stopped()` costs, which is what a returned value costs, and a frame from the caller's context costs what a
-frame from `allocator_arg_t` costs ([measurements](measurements.md)). What they add:
+A stop that resumes each level and unwinds it costs what `unhandled_stopped()` costs, which is what a returned value
+costs, and a frame from the caller's context costs within about a nanosecond of a frame from `allocator_arg_t`
+([measurements](measurements.md)). Nothing becomes faster than C++26 at its best, and the one thing that can become
+slower is a frame allocation: through `frame_context` it is a virtual call, where `allocator_arg_t` with a concrete
+allocator can be inlined, and an allocator that needs [an adapter](proposal.md#a-context-from-an-allocator) also adds an
+atomic increment and decrement per frame.
 
-- **A stop runs the body.** After `unhandled_stopped()` the frame is destroyed from outside, so no code in the body runs
-  on a stop. With the stopped completion the body leaves its scopes itself, which leaves room for a `stopped { }` block
-  or asynchronous cleanup.
-- **One protocol for every coroutine, checked by the compiler.** `unhandled_stopped()` is a library convention, and a
-  promise without it is rejected only when it awaits a sender. With the stopped completion, awaiting anything that may
-  stop in a coroutine without `return_stopped()` is ill-formed.
-- **Nothing written in between.** Neither the stop nor the frame allocator is named at the intermediate levels, and a
-  call that would lose the context does not compile.
+As they are, the features give:
 
-A Clang prototype implements both features. Every example below has a link to Compiler Explorer.
+- **No call site names the allocator.** Only the root of a chain does. With `allocator_arg_t` every intermediate
+  signature and call forwards it, for direct calls with no wrapper that creates the coroutine in `connect` from the
+  environment's allocator (a C++26 route that also avoids naming it), and with a thread-local nothing is checked.
+- **A call outside a coroutine that relies on the default does not compile**, and a task type may also require the
+  parameter.
+- **One completion path in an awaiter.** An awaiter reports a stop by recording it and calling `resume()`, as it does
+  for a value. An operation that keeps only a `std::coroutine_handle<>`, as I/O libraries do, can report a stop with
+  nothing stored beside the handle. With `unhandled_stopped()` the awaiter has to capture the promise type at
+  `await_suspend` from `std::coroutine_handle<Promise>` (stdexec's type-erased `__coroutine_handle<>` stores a function
+  pointer beside the handle for it), require the member, and on a stop take another path: call it and resume the handle
+  it returns.
+- **The type says whether an awaiter may stop, and the compiler checks it.** An awaiter without `await_stopped()`, or
+  with a `static constexpr` one that returns `false`, never stops in a coroutine whose promise does not also keep
+  `unhandled_stopped()`, so a root can return `T` instead of `std::optional<T>` and a group of such operations cannot
+  stop. Awaiting one that may stop in a coroutine that cannot complete as stopped is ill-formed. Today an awaiter that
+  is not a sender reports a stop by calling `unhandled_stopped()`. No language rule checks that call, each awaiter
+  checks the member itself or not, and no awaiter can declare that it never stops: as a sender every such awaitable may
+  stop (`sends_stopped` is always `true` for it).
+
+They also make more possible later. With the stopped completion the coroutine is resumed and leaves its scopes itself.
+Today that changes little a user can observe: apart from a destructor that throws on the way out (see
+[`std::execution`](execution.md#stdexecutiontask-adopts-the-proposal)), the destructors run at the same moment, on the
+same thread and in the same order as when `std::execution::task`'s `unhandled_stopped()` destroys the frame from
+outside, and no `catch` sees the stop in either case. But the body runs on the way out, so a later `stopped { }` block
+or asynchronous cleanup has a place to run. After `unhandled_stopped()` there is no body left to run them in.
+
+A Clang prototype implements both features, with the gaps listed in [Open questions](proposal.md#open-questions) and
+[Wording notes](proposal.md#wording-notes). Every example below has a link to Compiler Explorer.
 
 ## Two customization points
 
@@ -82,12 +111,14 @@ The frame allocator and the stop are two customization points, bound at differen
 [P4127R0] goes through every customization point of C++20 and finds two channels that reach `operator new` before the
 frame exists: a parameter and ambient state. Each has a cost:
 
-- **`std::allocator_arg_t`**, the channel of `std::generator` and of `std::execution::task` ([P3980R1]). Two
-  parameters that have nothing to do with what the function does appear in every signature, and every call forwards
-  them. A call that forgets them still compiles and silently allocates with the default allocator. A generic allocator
-  parameter makes every coroutine a template, which cannot be compiled separately or be virtual, and a fixed
-  `polymorphic_allocator` puts one allocator type into every signature ([P4127R0] §7). `std::execution::task` also
-  names the allocator type in its `Env`, so two tasks that differ only in it are different types ([P4089R2]).
+- **`std::allocator_arg_t`**, the channel of `std::generator` and of `std::execution::task` ([P3980R1]). Two parameters
+  that have nothing to do with what the function does appear in every signature, and every call forwards them. In
+  `std::execution::task` the parameter is optional, so a call that forgets them still compiles and silently allocates
+  with the default allocator; a task type that requires the parameter makes every call pass it. A generic allocator
+  parameter makes every coroutine a template, which cannot be compiled separately or be virtual. A fixed
+  `polymorphic_allocator` puts one allocator type into every signature ([P4127R0] §7), and an allocation through it is a
+  virtual call, as through `frame_context` below. `std::execution::task` also names the allocator type in its `Env`, so
+  two tasks that differ only in it are different types ([P4089R2]).
 - **A thread-local slot**, which [P4506R0] proposes as `std::pmr::get_current_frame_allocator()`. The signatures stay
   clean, but the allocator becomes ambient state, with the limits that [P4506R0] (§5) lists. A task created before the
   slot is set, or in an argument that suspends, gets whatever the slot holds then. A raw `resume()` that does not save
@@ -99,15 +130,16 @@ Both findings hold for C++ as it is. The caller's context is a language feature:
 ambient, and the compiler fills it in at each call:
 
 - The calls name nothing. Only the root of a chain names the context.
-- A call that would lose the context does not compile. The default argument is ill-formed outside a coroutine.
+- A call outside a coroutine that relies on the default does not compile: the default argument is ill-formed there.
 - The parameter has one type, `frame_context`, whatever the caller allocates with. The coroutine stays a function that
   is compiled separately and may be virtual, and neither its signature nor its task type names an allocator.
+  `allocator_arg_t` with `std::pmr::polymorphic_allocator<>` gives a single type too, but not the two points above.
 - The context is read from the calling coroutine's promise at the call, not from the thread. A task created before it
   is awaited gets its caller's context, and any executor may resume it.
 
-What remains: every coroutine still declares the parameter, `frame_context = std::current_coroutine_context()`, and an
-allocation through the `memory_resource*` that `frame_context` holds is a virtual call. An `allocator_arg_t` overload
-with a concrete allocator can still be inlined, and it remains for code that needs that.
+Still, every coroutine declares the parameter, `frame_context = std::current_coroutine_context()`, and an allocation
+through the `memory_resource*` that `frame_context` holds is a virtual call. An `allocator_arg_t` overload with a
+concrete allocator can still be inlined, and it remains for code that needs that.
 
 ### How it works
 
@@ -223,20 +255,7 @@ The full wording: [the stopped completion](proposal.md#the-stopped-completion-aw
 
 ## Differences at a glance
 
-| | C++26 | Proposed |
-| --- | --- | --- |
-| [The frame allocator reaches a callee](proposal.md#the-callers-context-stdcurrent_coroutine_context) | an `allocator_arg_t` parameter on every signature and call site (`std::execution::task`); outside the standard, a thread-local slot (Capy, proposed by [P4506R0]) | a `frame_context` parameter with the default `std::current_coroutine_context()`; the call sites name nothing |
-| [A call does not pass the context](proposal.md#the-callers-context-stdcurrent_coroutine_context) | an omitted `allocator_arg_t` silently gives the default allocator | a call that uses the default outside a coroutine is ill-formed; a task type may also require the parameter |
-| [A frame allocation](execution.md#lost) | with `allocator_arg_t` and a concrete allocator, can be inlined | a virtual call if `frame_context` holds a `memory_resource*`; `allocator_arg_t` remains |
-| [A coroutine completes as stopped](proposal.md#the-stopped-completion-await_stopped-and-return_stopped) | only through `unhandled_stopped()`; the body never runs again and the frame is destroyed from outside | any coroutine whose promise has `return_stopped()`; the body is resumed and leaves its scopes |
-| [`catch (...)` on a stop](proposal.md#the-stopped-completion-await_stopped-and-return_stopped) | not entered (the body never runs again) | not entered |
-| [Awaiting something that may stop without a stop hook](proposal.md#the-stopped-completion-await_stopped-and-return_stopped) | a compile error only for senders; with `with_awaitable_senders`, a stop that reaches a caller without `unhandled_stopped()` calls `std::terminate` | ill-formed for every awaiter that may stop |
-| [An awaited sender completes with `set_stopped()`](execution.md#as_awaitable-chooses-by-the-promise) | `unhandled_stopped()`; the coroutine is never resumed | with `return_stopped()` the coroutine is resumed and unwinds; without it, as in C++26 |
-| [The stop token reaches what a coroutine awaits](proposal.md#the-await-time-environment-nothing-new) | `get_stop_token(get_env(h.promise()))` | the same, nothing new |
-| [Can this awaitable stop?](proposal.md#whether-an-awaitable-may-stop) | `sends_stopped` is always `true` for an awaitable that is not otherwise a sender | a trait (name open) |
-| [A cancellation point](proposal.md#a-cancellation-point) | two statements (`read_env(get_stop_token)`, then `just_stopped()`) | one object, which does not suspend without a stop |
-| [The task type's parameters](execution.md#stdexecutiontask-adopts-the-proposal) | `task<T, Env>` | `Env` stays in `std::execution::task`, but neither the frame allocator nor the stop token has to be in a task's type |
-| [ABI](proposal.md#nothing-that-compiles-today-changes-meaning) | | no change to the frame layout, `std::coroutine_handle` or any existing signature; for an implementation that shipped `std::execution::task`, adopting the additions is an ABI decision |
+| | C++26 | Proposed | | --- | --- | --- | | [The frame allocator reaches a callee](proposal.md#the-callers-context-stdcurrent_coroutine_context) | an `allocator_arg_t` parameter on every signature and call site (`std::execution::task`); outside the standard, a thread-local slot (Capy, proposed by [P4506R0]) | a `frame_context` parameter with the default `std::current_coroutine_context()`; the call sites name nothing | | [A call does not pass the context](proposal.md#the-callers-context-stdcurrent_coroutine_context) | an omitted `allocator_arg_t` silently gives the default allocator | a call that uses the default outside a coroutine is ill-formed; a task type may also require the parameter | | [A frame allocation](execution.md#lost) | with `allocator_arg_t` and a concrete allocator, can be inlined | a virtual call if `frame_context` holds a `memory_resource*`; `allocator_arg_t` remains | | [A coroutine completes as stopped](proposal.md#the-stopped-completion-await_stopped-and-return_stopped) | only through `unhandled_stopped()`; the body never runs again and the frame is destroyed from outside | any coroutine whose promise has `return_stopped()`; the body is resumed and leaves its scopes | | [An awaiter reports a stop](proposal.md#how-a-stop-travels) | calls `promise.unhandled_stopped()` and resumes the handle it returns, so it needs `std::coroutine_handle<Promise>` at `await_suspend`, or a pointer captured from it beside a `std::coroutine_handle<>`, and a promise that has the member | records the stop and calls `resume()`, as for a value; `std::coroutine_handle<>` is enough | | [`catch (...)` on a stop](proposal.md#the-stopped-completion-await_stopped-and-return_stopped) | not entered (the body never runs again) | not entered | | [Awaiting something that may stop without a stop hook](proposal.md#the-stopped-completion-await_stopped-and-return_stopped) | for a sender, a compile error inside the sender-awaitable, whose receiver calls `unhandled_stopped()`; an awaiter that calls `unhandled_stopped()` itself is checked by no language rule; with `with_awaitable_senders`, a stop that reaches a caller without `unhandled_stopped()` calls `std::terminate` | ill-formed for every awaiter that may stop | | [An awaited sender completes with `set_stopped()`](execution.md#as_awaitable-chooses-by-the-promise) | `unhandled_stopped()`; the coroutine is never resumed | with `return_stopped()` the coroutine is resumed and unwinds; without it, as in C++26 | | [The stop token reaches what a coroutine awaits](proposal.md#the-await-time-environment-nothing-new) | `get_stop_token(get_env(h.promise()))` | the same, nothing new | | [Can this awaitable stop?](proposal.md#whether-an-awaitable-may-stop) | `sends_stopped` is always `true` for an awaitable that is not otherwise a sender | a trait (name open) | | [A cancellation point](proposal.md#a-cancellation-point) | two statements (`read_env(get_stop_token)`, then `just_stopped()`), or stdexec's `exec::unless_stop_requested` | one object, which does not suspend without a stop (a library type; it works in C++26 too) | | [The task type's parameters](execution.md#stdexecutiontask-adopts-the-proposal) | `task<T, Env>` | `Env` stays in `std::execution::task`, but neither the frame allocator nor the stop token has to be in a task's type | | [ABI](proposal.md#nothing-that-compiles-today-changes-meaning) | | no change to the frame layout, `std::coroutine_handle` or any existing signature; for an implementation that shipped `std::execution::task`, adopting the additions is an ABI decision |
 
 ## Where to read on
 
@@ -247,7 +266,7 @@ The examples above use `mp_coro`, a coroutine library that implements the propos
 - [execution.md](execution.md): what the proposal brings to `std::execution`, and how `std::execution::task` adopts it.
 - [adopting.md](adopting.md): what the author of a coroutine library does to adopt the proposal and what it gains,
   first between coroutines, then with senders, and what a library pays without the language features.
-- [alternatives.md](alternatives.md): the designs set aside, and the comparison with Capy and Corosio.
+- [alternatives.md](alternatives.md): the designs set aside, and the comparison with Capy.
 - [measurements.md](measurements.md): the numbers behind the performance statements.
 - [building.md](building.md): the examples on Compiler Explorer, the Clang prototype, building, and the files.
 
