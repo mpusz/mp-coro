@@ -43,19 +43,19 @@ heap or from the same bump arena, which `mp_coro::task` gets as the caller's con
 | 4 (31) | 1.0 | 0.7 | 65.9 (30) | 19.6 (31) | 23.6 (31) | 10.8 | 15.4 | 6.9 |
 | 8 (511) | 1.4 | 1.3 | 74.4 (510) | 20.3 (511) | 22.3 (511) | 12.9 | 15.2 | 8.3 |
 
-- Senders whose whole pipeline the compiler sees cost what plain functions cost: the compiler folds them.
-- Senders type-erased at every function (`exec::any_sender`), as a function compiled separately has to return
-  them, allocate an operation state per call and take 54 to 74 ns per call.
-- The arena saves both task types 6 to 9 ns per call against the global heap. The proposal changes how the arena reaches
-  the frames, not what an allocation from it costs. With the same arena, `mp_coro::task` takes 10 to 13 ns per call, and
-  `std::execution::task` about 15 ns in the trees of 31 calls or more. In the smallest tree its root, `sync_wait`, adds
-  about 21 ns, shared by three calls.
-- When the compiler sees the calls, the prototype elides every frame allocation of `mp_coro::task` (HALO) and a
-  call takes 6 to 8 ns. What remains is the coroutine's resumption, which the compiler does not fold. HALO is an
-  optimization Clang already had, not part of the proposal: unmodified Clang 22 elides the same frames, at 7 to 10 ns
-  per call. Neither Clang elides a frame of `std::execution::task` (stdexec 0.11) in the same tree, with or without
-  scheduler affinity. Whether a frame can be elided depends on how the task type is written, and we have not analysed
-  what prevents it there.
+- **Senders whose whole pipeline the compiler sees** cost what plain functions cost: the compiler folds them.
+- **Senders type-erased at every function** (`exec::any_sender`), as a function compiled separately has to return them,
+  allocate an operation state per call and take 54 to 74 ns per call.
+- **The arena** saves both task types 6 to 9 ns per call against the global heap. The proposal changes how the arena
+  reaches the frames, not what an allocation from it costs. With the same arena, `mp_coro::task` takes 10 to 13 ns per
+  call, and `std::execution::task` about 15 ns in the trees of 31 calls or more. In the smallest tree its root,
+  `sync_wait`, adds about 21 ns, shared by three calls.
+- **When the compiler sees the calls**, the prototype elides every frame allocation of `mp_coro::task` (HALO) and a call
+  takes 6 to 8 ns. What remains is the coroutine's resumption, which the compiler does not fold. HALO is an optimization
+  Clang already had, not part of the proposal: unmodified Clang 22 elides the same frames, at 7 to 10 ns per call.
+  Neither Clang elides a frame of `std::execution::task` (stdexec 0.11) in the same tree, with or without scheduler
+  affinity. Whether a frame can be elided depends on how the task type is written, and we have not analysed what
+  prevents it there.
 
 With GCC 15 (the emulation; the same machine), the sender pipeline is not folded (4 to 5 ns), type-erased senders take
 43 to 56 ns, `mp_coro::task` 23 to 25 ns from the heap and 15 to 18 ns from the arena, `std::execution::task` 27 to 46
@@ -145,21 +145,20 @@ native reads of the stop token into one, so that row has no ratio.
 
 The `_emulated` benchmarks are built with the same prototype and the language features switched off. They show what a
 library pays for the semantics of the stopped completion, a body that leaves its scopes itself, without the features
-(see [Without the language features](adopting.md#without-the-language-features-what-a-library-pays)). A library that
-destroys a stopped coroutine from outside, as `std::execution::task` does, pays none of this: see the
-`unhandled_stopped()` columns of `cancel_bench` above. Each comparison below is between the language and the emulated
-build of a later run, so its numbers for the language build differ slightly from the tables above.
+(see [Without the language features](adopting.md#without-the-language-features-what-a-library-pays)). Each comparison
+below is between the language and the emulated build of a later run, so its numbers for the language build differ
+slightly from the tables above.
 
-- A stop is an exception. It takes 2676 ns against 26.1 ns at depth 1 (`cancel_bench`), and 86008 ns against 1775 ns at
-  depth 64: 103 and 48 times as long. That is 15 and 27 percent more than a plain exception through the same chain.
+- **A stop is an exception.** It takes 2676 ns against 26.1 ns at depth 1 (`cancel_bench`), and 86008 ns against 1775 ns
+  at depth 64: 103 and 48 times as long. That is 15 and 27 percent more than a plain exception through the same chain.
   `stopped_as_optional` of a stopped task takes 1257 ns against 22.4 ns. `when_any` of 16 operations, which stops the
   losers, takes 21105 ns against 1312 ns.
-- Every other exception costs twice as much. The emulated `unhandled_exception()` rethrows it to tell its own stop
+- **Every other exception costs twice as much.** The emulated `unhandled_exception()` rethrows it to tell its own stop
   from a user's exception. The chain of `context_bench` B that throws at its leaf takes 4219 ns against 2084 ns at depth
   1, and 114099 ns against 46002 ns at depth 64.
-- The other paths are within 7 percent, some of them faster in the emulated build, and the frame sizes are the
-  same. A chain completed with a value takes 28.9 ns against 27.1 ns at depth 1 and 1841 ns against 1834 ns at depth
-  64; `when_all` of 16 takes 396.9 ns against 377.0 ns.
+- **The other paths** are within 7 percent, some of them faster in the emulated build, and the frame sizes are the same.
+  A chain completed with a value takes 28.9 ns against 27.1 ns at depth 1 and 1841 ns against 1834 ns at depth 64;
+  `when_all` of 16 takes 396.9 ns against 377.0 ns.
 
 ## Variant A, compared in the compiler
 

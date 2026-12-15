@@ -118,8 +118,8 @@ counting that a new entry in the frame would break the ABI:
 - the frame is destroyed from outside, by the hook or by the owner, so no body is left to run a later `stopped { }`
   block or asynchronous cleanup in.
 
-The choice rests on these differences in what the user can do, and speed is not part of it. How the speed of the two
-designs is compared is in [Measurements](measurements.md#variant-a-compared-in-the-compiler).
+The choice rests on these differences in what the user can do. How the speed of the two designs is compared is in
+[Measurements](measurements.md#variant-a-compared-in-the-compiler).
 
 ## A cancellation point at every `co_await`
 

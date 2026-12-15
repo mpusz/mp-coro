@@ -13,19 +13,16 @@ allocator does not reach a callee by itself. The proposal gives `std::execution`
 - **A sender's stop unwinds a coroutine as any other stop does**, for a promise with `return_stopped()`. An awaited
   sender that completes with `set_stopped()` resumes the coroutine, which leaves its scopes and completes as stopped, as
   it does when any other awaiter reports a stop. Today `set_stopped()` calls `unhandled_stopped()`, and the frame is
-  destroyed from outside. The speed and the order of the destructors stay the same (see [What changes in
-  behavior](#stdexecutiontask-adopts-the-proposal)); what changes is that the body runs on the way out, which a later
-  `stopped { }` block and asynchronous cleanup need.
-- **An awaiter that is not a sender can report a stop through a protocol the compiler checks.** Today a sender reports
-  it through `as_awaitable`, and any other awaiter only by calling `unhandled_stopped()` itself, which needs
-  `std::coroutine_handle<Promise>` and which no language rule checks: each awaiter checks the member itself, or not. A
-  promise without `unhandled_stopped()` fails only for a sender, from inside the sender-awaitable.
+  destroyed from outside. The destructors run in the same order (see [What changes in
+  behavior](#stdexecutiontask-adopts-the-proposal)), but the body runs on the way out, which a later `stopped { }` block
+  and asynchronous cleanup need.
+- **A compile error for every awaiter that may stop** in a coroutine that cannot complete as stopped. Today the check
+  exists only for senders, inside the sender-awaitable. Any other awaiter reports a stop by calling
+  `unhandled_stopped()` itself, and no language rule checks that call.
 - **A frame allocator for `std::execution::task` without `allocator_arg_t`** at every signature and call.
 
-A cancellation point and a task type that is a sender also appear on these pages. Neither needs the language features,
-and both work in C++26, so neither is a gain of the language features. The cancellation point is proposed as a library
-facility ([A cancellation point](proposal.md#a-cancellation-point)). A task type that is a sender is a recommendation
-for library authors ([Adopting the proposal](adopting.md)).
+[A cancellation point](proposal.md#a-cancellation-point) and a task type that is a sender ([Adopting the
+proposal](adopting.md)) need no language feature and work in C++26 as well.
 
 The wording of `std::execution` changes mostly by additions: a branch of `as_awaitable`, a member of
 `connect-awaitable-promise`, two members of `std::execution::task`'s promise, and one more parameter its `operator new`
