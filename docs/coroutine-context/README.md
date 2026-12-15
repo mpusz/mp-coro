@@ -292,9 +292,9 @@ in a compiler, and real code to discuss.
 | [P2996], [P3096] | C++26 reflection, which reads declarations |
 | [P3294] | token injection, which adds new declarations |
 | [cplusplus/draft#9468] | the report that the exposition-only concept `awaitable-sender` is used nowhere |
-| Capy and Corosio | coroutine libraries, read at `cppalliance/capy` `b2c6d83`, with the `early-quitter` example by Steve Gerbino |
-| stdexec 0.11 | the implementation of `std::execution` the bridge and the examples use (0.11.0 from ConanCenter) |
-| `CoroutineContextPrototype.md` | the note of the Clang prototype, with its 13 wording questions ([building.md](building.md#the-prototype-compiler)) |
+| [Capy] and [Corosio] | coroutine libraries, read at `cppalliance/capy` `b2c6d83`, with the `early-quitter` example by Steve Gerbino |
+| [stdexec 0.11] | the implementation of `std::execution` the bridge and the examples use (0.11.0 from ConanCenter) |
+| [`CoroutineContextPrototype.md`] | the note of the Clang prototype, with its 13 wording questions ([building.md](building.md#the-prototype-compiler)) |
 
 [ce-1-context]: https://godbolt.org/z/EaYTYG9rd
 [ce-2-stopped]: https://godbolt.org/z/7xc4bfE48
@@ -318,3 +318,7 @@ in a compiler, and real code to discuss.
 [cplusplus/draft#9468]: https://github.com/cplusplus/draft/issues/9468
 [D4471R0]: https://isocpp.org/files/papers/D4471R0.html
 [D4482R0]: https://isocpp.org/files/papers/D4482R0.html
+[Capy]: https://github.com/cppalliance/capy/tree/b2c6d83
+[Corosio]: https://github.com/cppalliance/corosio
+[stdexec 0.11]: https://github.com/NVIDIA/stdexec/tree/v0.11.0
+[`CoroutineContextPrototype.md`]: https://github.com/mpusz/llvm-project/blob/feature/coroutine-context/clang/docs/CoroutineContextPrototype.md
